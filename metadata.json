@@ -1,0 +1,6 @@
+{
+  "name": "Estenopo Solar",
+  "description": "Calculadora astronómica y simulador de cámaras estenopeicas y solarigrafía con mapa interactivo, GPS, base de datos de exposiciones y exportación PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
