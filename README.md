@@ -2,14 +2,15 @@
 
 # ☀️ Estenopo Solar
 
-**Simulador solarigráfico y calculadora astronómica de cámaras estenopeicas para Android**
+**Simulador solarigráfico, asistente de orientación en campo y calculadora óptica estenopeica para Android**
 
 [![Generar APK](https://github.com/render1984/estenopo-solar-android-/actions/workflows/build-apk.yml/badge.svg)](https://github.com/render1984/estenopo-solar-android-/actions/workflows/build-apk.yml)
 [![Descargar APK](https://img.shields.io/badge/APK-Descargar%20%C3%BAltimo%20build-F59E0B?style=flat&logo=android&logoColor=white)](https://github.com/render1984/estenopo-solar-android-/releases/tag/latest-apk)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Compose%20M3-7F52FF?style=flat&logo=kotlin&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=flat&logo=android&logoColor=white)
+![Idiomas](https://img.shields.io/badge/Idiomas-ES%20%C2%B7%20EN%20%C2%B7%20FR%20%C2%B7%20DE%20%C2%B7%20PT-0EA5E9?style=flat)
 
-📐 *Planifica la orientación exacta de tu lata o cámara estenopeica, visualiza los arcos solares sobre una foto real, estima la nubosidad histórica y aprovecha al 100 % tu papel fotográfico.*
+📐 *Planifica la orientación exacta de tu lata o cámara estenopeica, dibuja las obstrucciones del horizonte directamente sobre una foto real, consulta la nubosidad histórica, rastrea tus cámaras instaladas en el mapa y aprovecha al 100 % tu papel fotográfico.*
 
 </div>
 
@@ -20,7 +21,7 @@
 > [!TIP]
 > Cada actualización del repositorio compila automáticamente la última versión instalable sin necesidad de abrir Android Studio.
 >
-> 👉 **[Descargar `EstenopoSolar-debug.apk` en Releases](https://github.com/render1984/estenopo-solar-android-/releases/tag/latest-apk)**
+> 👉 **[Descargar `EstenopoSolar.apk` en Releases](https://github.com/render1984/estenopo-solar-android-/releases/tag/latest-apk)**
 
 ---
 
@@ -28,30 +29,34 @@
 
 | Área | Funcionalidad |
 | :--- | :--- |
-| 🌞 **Simulador Solar 2D y 3D** | Calcula las trayectorias solares entre solsticios, equinoccios o fechas personalizadas con **refracción atmosférica**, **obstrucción del horizonte** y trazado interactivo del rayo solar dentro del contenedor. |
-| 📷 **Superposición sobre Foto Real (EXIF)** | Haz o importa una fotografía del emplazamiento; lee automáticamente los metadatos **EXIF** (focal equivalente 35 mm, dimensiones y GPS/rumbo) para proyectar las trazas solares y el encuadre exacto de tu estenopo sobre la escena. |
+| 🌞 **Simulador Solar 2D, 3D y Trazas** | Calcula trayectorias solares entre solsticios, equinoccios o fechas personalizadas (2020–2040) con **4 modos de vista** (*Papel*, *3D*, *Foto* y *Trazas*), refracción atmosférica, trazado del rayo solar 3D y **vistas inmersivas a pantalla completa**. |
+| 🧭 **Asistente Visual de Brújula e Inclinación** | Orientación en vivo usando los sensores del dispositivo con arco de rumbo y nivel de inclinación comparados frente al objetivo óptimo, indicaciones direccionales y botón rápido para **fijar y parar**. |
+| 📷 **Foto Real (EXIF) y Calibración de Horizonte** | Importa o toma una foto del emplazamiento; lee automáticamente los metadatos **EXIF** (focal equivalente 35 mm, dimensiones y GPS/rumbo), permite **alinear por arrastre** y **dibujar la silueta del horizonte** directamente sobre la foto (tanto en vista normal como a pantalla completa). |
 | ☁️ **Nubosidad Histórica Real (ERA5)** | Consulta los últimos **5 años de datos meteorológicos reales** (Open-Meteo ERA5) para tu ubicación y rango de fechas, ajustando el nivel de nubosidad esperado en la simulación. |
-| 🛰️ **Mapa Satélite Gratuito + GPS** | Vista satélite gratuita con **Esri World Imagery** (sin clave ni registro), capa opcional de calles con **Google Map Tiles API** (introduciendo tu propia API Key en la app), cono de campo visual (FOV), **GPS automático** y cálculo de efemérides solares. |
-| ✂️ **Óptica y Optimizador de Papel 13×18 cm** | Calcula el diámetro óptimo de estenopo (**Rayleigh**), apertura `f/`, cobertura angular y aprovecha tus hojas **13×18 cm (130×180 mm)** con cortes sin desperdicio (**2 fotos de 9×13 cm al 100 %**, **2 tiras panorámicas**, **9×14 cm** o máximo de lata). |
-| 📚 **Catálogo, Campo y Ficha PDF A4** | Base de datos local con **Room**, registro de cámaras instaladas con **recordatorios de recogida** y exportación de **ficha técnica PDF de 2 páginas** (datos astronómicos + plantilla 1:1 y cuña plegable). |
+| 🗺️ **Mapa Satélite, Buscador Mundial y Pines en Campo** | Vista satélite gratuita con **Esri World Imagery**, capa opcional con **Google Map Tiles API**, **buscador mundial de lugares** (ciudades, cumbres o direcciones), **GPS automático**, pines interactivos de tus **cámaras instaladas** con botón de **ruta / cómo llegar** y mapa a pantalla completa. |
+| ✂️ **Óptica y Optimizador de Papel** | Calcula el diámetro óptimo de estenopo (**Rayleigh**), apertura `f/`, cobertura angular y aprovecha al máximo hojas fotográficas comerciales con cortes personalizables, diagrama de corte óptico y vista 2D de distribución sobre el pliego. |
+| 📍 **Cámaras en Campo, Fotos del Spot y Ficha PDF** | Registra cámaras instaladas con **foto del lugar**, notas editables y **recordatorios de recogida persistentes tras reiniciar el dispositivo**. Exporta **fichas técnicas PDF A4** de 2 páginas con plantilla 1:1 y cuña plegable. |
+| 💾 **Persistencia, Copia JSON y Multilenguaje** | Guarda automáticamente tu sesión activa al instante, permite **exportar e importar copias de seguridad locales en `.json`** (sesión, cámaras, despliegues y exposiciones) y está disponible en **Español, English, Français, Deutsch y Português** con diseño adaptable a **vertical y horizontal**. |
 
 ---
 
 ## 🛠️ Arquitectura y Tecnologías
 
-- **Lenguaje e UI:** `Kotlin` · `Jetpack Compose` · `Material Design 3` · Tipografía `Roboto`
+- **Lenguaje e UI:** `Kotlin` · `Jetpack Compose` · `Material Design 3` · Diseño adaptativo (`NavigationBar` / `NavigationRail` y vistas a doble panel en horizontal) · Tipografía `Roboto`
 - **Arquitectura:** `MVVM` con `StateFlow` y motores físicos/astronómicos puros (`SolarAstronomyEngine`, `PinholeOpticsEngine`)
-- **Persistencia local:** `Room Database` (perfiles de cámara, exposiciones e instalaciones en campo) + `DataStore` (preferencias y tema)
-- **Red y Servicios:** `OkHttp` · `Open-Meteo Archive API` · `Esri World Imagery` · `Google Map Tiles API` (opcional con clave del usuario)
-- **Automatización:** `GitHub Actions` (`build-apk.yml`) con compilación y publicación automática en **Releases** y **Artifacts**
+- **Persistencia local:** `Room Database` (esquema v3 con perfiles, exposiciones y cámaras en campo) + `DataStore` (sesión activa, tema, idioma y clave opcional) + respaldo `JSON` vía `Storage Access Framework (SAF)`
+- **Sensores y Alertas:** Sensor magnético/acelerómetro en vivo + `AlarmManager` con `BroadcastReceiver` (`BOOT_COMPLETED`) para reprogramar avisos tras reinicio
+- **Red y Mapas:** `OkHttp` · `Open-Meteo Archive API` · `Esri World Imagery` · `Android Geocoder` + `OSM Nominatim` · `Google Map Tiles API` (opcional con clave del usuario)
+- **Multimedia y Documentos:** `Android Photo Picker` (sin permisos amplios de almacenamiento) · `FileProvider` · Generador nativo de `PDF`
+- **Automatización:** `GitHub Actions` (`build-apk.yml`) con compilación, pruebas unitarias y publicación automática de `EstenopoSolar.apk` en **Releases** y **Artifacts**
 
 ---
 
 ## 🔒 Privacidad y Claves API
 
 - La aplicación **no incluye claves privadas ni datos personales** en el código fuente.
-- Las funciones principales (simulador solar, foto EXIF, climatología ERA5 y mapa satélite) funcionan **sin API key**.
-- Si deseas activar la capa **Mapa** de Google Maps dentro de la pantalla *Mapa y GPS*, la app te pedirá tu propia **Google Maps API Key** (con *Map Tiles API* habilitada) y la guardará únicamente en tu dispositivo.
+- Todas las funciones principales (simulador solar, asistente de brújula, foto EXIF, calibración de horizonte, búsqueda de lugares, climatología ERA5, mapa satélite y copias de seguridad JSON) funcionan **sin API key**.
+- Si deseas activar la capa opcional de calles de Google Maps dentro de *Mapa y GPS*, la app te pedirá tu propia **Google Maps API Key** (con *Map Tiles API* habilitada) y la almacenará únicamente en tu dispositivo.
 
 ---
 
@@ -62,4 +67,4 @@ gradle :app:testDebugUnitTest --tests "com.example.ExampleUnitTest"
 gradle :app:assembleDebug
 ```
 
-El APK generado se guarda en `app/build/outputs/apk/debug/app-debug.apk`.
+El APK generado por Gradle se guarda en `app/build/outputs/apk/debug/` (y GitHub Actions lo publica directamente como `EstenopoSolar.apk`).

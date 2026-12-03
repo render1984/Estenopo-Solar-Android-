@@ -15,6 +15,12 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.EstenopoRepository
+import com.example.i18n.AppLanguage
+import com.example.i18n.stringsFor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 object PickupReminderScheduler {
     const val CHANNEL_ID = "solargraphy_pickup_reminders"
@@ -24,12 +30,13 @@ object PickupReminderScheduler {
 
     fun ensureNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val strings = stringsFor(AppLanguage.resolve(EstenopoRepository.getSavedLanguage(context)))
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Recordatorios de recogida solarigráfica",
+                strings.notifChannelName,
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Avisos locales para recoger tus cámaras estenopeicas al finalizar la exposición."
+                description = strings.notifChannelDesc
             }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.createNotificationChannel(channel)
@@ -95,9 +102,10 @@ class PickupReminderReceiver : BroadcastReceiver() {
         PickupReminderScheduler.ensureNotificationChannel(context)
         if (!PickupReminderScheduler.hasNotificationPermission(context)) return
 
+        val strings = stringsFor(AppLanguage.resolve(EstenopoRepository.getSavedLanguage(context)))
         val deploymentId = intent.getIntExtra(PickupReminderScheduler.EXTRA_DEPLOYMENT_ID, 1001)
-        val name = intent.getStringExtra(PickupReminderScheduler.EXTRA_CAMERA_NAME) ?: "Cámara estenopeica"
-        val loc = intent.getStringExtra(PickupReminderScheduler.EXTRA_LOCATION_LABEL) ?: "Ubicación guardada"
+        val name = intent.getStringExtra(PickupReminderScheduler.EXTRA_CAMERA_NAME) ?: strings.notifDefaultCamera
+        val loc = intent.getStringExtra(PickupReminderScheduler.EXTRA_LOCATION_LABEL) ?: strings.notifDefaultLocation
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -111,11 +119,11 @@ class PickupReminderReceiver : BroadcastReceiver() {
 
         val notif = NotificationCompat.Builder(context, PickupReminderScheduler.CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Recogida solarigráfica: $name")
-            .setContentText("Finalizó la exposición prevista en $loc. ¡Sella el estenopo antes de abrir!")
+            .setContentTitle(strings.notifTitle(name))
+            .setContentText(strings.notifShortText(loc))
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    "Finalizó el periodo de exposición para \"$name\" ($loc). Recuerda tapar el estenopo con cinta opaca negra antes de trasladarla y escanear el papel sin fijar."
+                    strings.notifBigText(name, loc)
                 )
             )
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -124,5 +132,32 @@ class PickupReminderReceiver : BroadcastReceiver() {
             .build()
 
         NotificationManagerCompat.from(context).notify(deploymentId, notif)
+    }
+}
+
+class PickupReminderBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
+            return
+        }
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val dao = com.example.data.EstenopoDatabase.getInstance(context).deployedCameraDao()
+                val pending = dao.getPendingReminders(System.currentTimeMillis())
+                pending.forEach { dep ->
+                    PickupReminderScheduler.schedulePickupReminder(
+                        context = context,
+                        deploymentId = dep.id,
+                        cameraName = dep.name,
+                        locationLabel = dep.locationLabel,
+                        pickupAtMillis = dep.pickupAtMillis
+                    )
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 }

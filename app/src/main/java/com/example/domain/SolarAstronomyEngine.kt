@@ -1060,6 +1060,114 @@ object SolarAstronomyEngine {
         return chains
     }
 
+    /**
+     * Inverse-projects normalized rectilinear photo coordinates (u, v) in [0..1]
+     * back to world (azimuthDeg [0..360), altitudeDeg [-90..90]).
+     */
+    fun inverseProjectRectilinearUvToAzAlt(
+        u: Float,
+        v: Float,
+        photoAzimuthDeg: Double,
+        photoTiltDeg: Double,
+        photoFovH: Double,
+        photoFovV: Double
+    ): Pair<Double, Double> {
+        val tanHalfH = tan(Math.toRadians(photoFovH.coerceIn(10.0, 150.0) / 2.0)).coerceAtLeast(0.05)
+        val tanHalfV = tan(Math.toRadians(photoFovV.coerceIn(10.0, 150.0) / 2.0)).coerceAtLeast(0.05)
+
+        val ndcX = (2.0 * u.toDouble() - 1.0)
+        val ndcY = (1.0 - 2.0 * v.toDouble())
+        val localRight = ndcX * tanHalfH
+        val localUp = ndcY * tanHalfV
+
+        val azRad = Math.toRadians(photoAzimuthDeg)
+        val tiltRad = Math.toRadians(photoTiltDeg)
+        val cosAz = cos(azRad)
+        val sinAz = sin(azRad)
+        val cosTilt = cos(tiltRad)
+        val sinTilt = sin(tiltRad)
+
+        val fwdX = cosTilt * sinAz
+        val fwdY = sinTilt
+        val fwdZ = -cosTilt * cosAz
+
+        val rightX = cosAz
+        val rightZ = sinAz
+
+        val upX = -sinTilt * sinAz
+        val upY = cosTilt
+        val upZ = sinTilt * cosAz
+
+        val wx = fwdX + localRight * rightX + localUp * upX
+        val wy = fwdY + localUp * upY
+        val wz = fwdZ + localRight * rightZ + localUp * upZ
+
+        val len = kotlin.math.sqrt(wx * wx + wy * wy + wz * wz).coerceAtLeast(1e-6)
+        val altDeg = Math.toDegrees(asin((wy / len).coerceIn(-1.0, 1.0)))
+        val azDeg = ((Math.toDegrees(atan2(wx, -wz)) % 360.0) + 360.0) % 360.0
+        return azDeg to altDeg
+    }
+
+    /**
+     * Converts skyline stroke points drawn on the photo overlay (u, v) into
+     * updated 8-sector horizon elevations on the base profile.
+     */
+    fun calibrateHorizonFromPhotoPoints(
+        pointsUv: List<Pair<Float, Float>>,
+        photoAzimuthDeg: Double,
+        photoTiltDeg: Double,
+        photoFovH: Double,
+        photoFovV: Double,
+        baseProfile: HorizonObstructionProfile = HorizonObstructionProfile.CLEAR
+    ): HorizonObstructionProfile {
+        if (pointsUv.isEmpty()) return baseProfile
+        val updated = baseProfile.sectorElevationsDeg.toMutableList()
+        if (updated.size != 8) return baseProfile
+
+        val sectorSamples = Array(8) { mutableListOf<Float>() }
+        val worldPoints = pointsUv.map { (u, v) ->
+            val (az, alt) = inverseProjectRectilinearUvToAzAlt(
+                u = u.coerceIn(0f, 1f),
+                v = v.coerceIn(0f, 1f),
+                photoAzimuthDeg = photoAzimuthDeg,
+                photoTiltDeg = photoTiltDeg,
+                photoFovH = photoFovH,
+                photoFovV = photoFovV
+            )
+            az to alt.coerceIn(0.0, 55.0).toFloat()
+        }
+
+        fun recordSample(azDeg: Double, elevDeg: Float) {
+            val normAz = ((azDeg % 360.0) + 360.0) % 360.0
+            val idx = (((normAz + 22.5) % 360.0) / 45.0).toInt().coerceIn(0, 7)
+            sectorSamples[idx].add(elevDeg)
+        }
+
+        worldPoints.forEachIndexed { idx, (az, alt) ->
+            recordSample(az, alt)
+            if (idx > 0) {
+                val (prevAz, prevAlt) = worldPoints[idx - 1]
+                var dAz = az - prevAz
+                if (dAz > 180.0) dAz -= 360.0
+                if (dAz < -180.0) dAz += 360.0
+                val steps = (abs(dAz) / 6.0).toInt().coerceIn(0, 12)
+                for (s in 1 until steps) {
+                    val t = s.toDouble() / steps
+                    val interpAz = ((prevAz + dAz * t) % 360.0 + 360.0) % 360.0
+                    val interpAlt = (prevAlt + (alt - prevAlt) * t.toFloat()).coerceIn(0f, 55f)
+                    recordSample(interpAz, interpAlt)
+                }
+            }
+        }
+
+        for (i in 0 until 8) {
+            if (sectorSamples[i].isNotEmpty()) {
+                updated[i] = sectorSamples[i].average().toFloat().coerceIn(0f, 55f)
+            }
+        }
+        return HorizonObstructionProfile(updated)
+    }
+
     private fun isDayInWindow(day: Int, start: Int, end: Int): Boolean {
         return if (start <= end) day in start..end else (day >= start || day <= end)
     }

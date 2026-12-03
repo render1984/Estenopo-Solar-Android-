@@ -1,0 +1,55 @@
+<resources>
+    <string name="app_name">Estenopo Solar</string>
+
+    <!-- Navigation -->
+    <string name="nav_simulator">Simulador</string>
+    <string name="nav_camera">Câmera</string>
+    <string name="nav_map">Mapa e GPS</string>
+    <string name="nav_exposures">Exposições</string>
+
+    <!-- Top bar & Actions -->
+    <string name="action_export_pdf">Exportar PDF</string>
+    <string name="action_share_pdf">Compartilhar PDF</string>
+    <string name="action_save_pdf">Salvar PDF</string>
+    <string name="action_toggle_theme">Alternar tema escuro ou claro</string>
+    <string name="action_use_gps">Usar GPS</string>
+    <string name="action_auto_orient">Auto-orientar câmera</string>
+    <string name="action_apply_rayleigh">Aplicar ótimo Rayleigh</string>
+    <string name="action_apply_to_simulator">Aplicar ao simulador</string>
+    <string name="action_save_preset">Salvar perfil</string>
+    <string name="action_add_exposure">Nova exposição</string>
+
+    <!-- Simulator Screen -->
+    <string name="sim_title">Simulador Solarigráfico</string>
+    <string name="sim_mode_trails">Trilhas solares</string>
+    <string name="sim_mode_optics">Corte óptico</string>
+    <string name="sim_orientation_header">Orientação e enquadramento</string>
+    <string name="sim_azimuth">Azimute</string>
+    <string name="sim_tilt">Inclinação vertical</string>
+    <string name="sim_window_label">Janela astronômica</string>
+
+    <!-- Camera Setup Screen -->
+    <string name="cam_title">Configuração da Câmera</string>
+    <string name="cam_presets_title">Predefinições comuns de recipiente</string>
+    <string name="cam_geometry_cylinder">Cilíndrica (Lata / Tubo)</string>
+    <string name="cam_geometry_box">Caixa plana (Retangular)</string>
+    <string name="cam_optimal_blueprint">Dimensões ótimas calculadas</string>
+    <string name="cam_saved_profiles">Perfis salvos</string>
+
+    <!-- Map & GPS Screen -->
+    <string name="map_title">Mapa e Coordenadas GPS</string>
+    <string name="map_tap_hint">Toque no mapa para definir o local ou use o GPS</string>
+    <string name="map_gps_locating">Obtendo sinal GPS…</string>
+    <string name="map_permission_denied">Permissão de localização negada. Toque no mapa ou insira as coordenadas manualmente.</string>
+    <string name="map_solar_summary">Efemérides solares do ponto</string>
+
+    <!-- Exposure Database Screen -->
+    <string name="exp_title">Banco de Exposições</string>
+    <string name="exp_events_title">Solstícios e Equinócios configuráveis</string>
+    <string name="exp_search_hint">Buscar papel, solstício ou duração…</string>
+    <string name="exp_daylight_calc">Calculadora diurna (Sunny 16 + Reciprocidade)</string>
+
+    <!-- PDF feedback -->
+    <string name="pdf_saved_success">Ficha técnica PDF salva com sucesso</string>
+    <string name="pdf_error">Não foi possível gerar o arquivo PDF</string>
+</resources>

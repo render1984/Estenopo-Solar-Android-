@@ -1,5 +1,12 @@
 package com.example
 
+import com.example.data.ActiveSimulatorSession
+import com.example.data.BackupRestoreManager
+import com.example.data.DeployedCameraEntity
+import com.example.data.EstenopoBackupPayload
+import com.example.data.EstenopoDatabase
+import com.example.data.ExposurePresetEntity
+import com.example.data.SavedCameraEntity
 import com.example.domain.AstronomicalWindow
 import com.example.domain.AstronomicalWindowType
 import com.example.domain.AtmosphereSettings
@@ -14,8 +21,12 @@ import com.example.domain.StandardDarkroomSheet
 import com.example.service.GoogleMapTilesHelper
 import com.example.service.HistoricalWeatherService
 import com.example.service.PhotoExifHelper
+import com.example.service.PlaceSearchService
+import com.example.ui.components.ViewerDisplayMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -463,13 +474,14 @@ class ExampleUnitTest {
 
     @Test
     fun googleMapTilesHelperBuildsUrlsAndParsesSessionsAndErrors() {
+        val sampleKey = "sample_maps_key_123456"
         val payload = GoogleMapTilesHelper.buildCreateSessionPayload()
         assertTrue(payload.contains("\"mapType\":\"roadmap\""))
         assertTrue(payload.contains("\"language\":\"es-ES\""))
 
-        val sessionUrl = GoogleMapTilesHelper.buildCreateSessionUrl("AIzaSyTestKey123456")
+        val sessionUrl = GoogleMapTilesHelper.buildCreateSessionUrl(sampleKey)
         assertEquals(
-            "https://tile.googleapis.com/v1/createSession?key=AIzaSyTestKey123456",
+            "https://tile.googleapis.com/v1/createSession?key=$sampleKey",
             sessionUrl
         )
 
@@ -478,16 +490,16 @@ class ExampleUnitTest {
             x = 2005,
             y = 1543,
             sessionToken = "tok_abc_123",
-            apiKey = "AIzaSyTestKey123456"
+            apiKey = sampleKey
         )
         assertEquals(
-            "https://tile.googleapis.com/v1/2dtiles/12/2005/1543?session=tok_abc_123&key=AIzaSyTestKey123456",
+            "https://tile.googleapis.com/v1/2dtiles/12/2005/1543?session=tok_abc_123&key=$sampleKey",
             tileUrl
         )
 
         val parsed = GoogleMapTilesHelper.parseSession(
             body = """{"session":"sess_xyz","expiry":"2000000000"}""",
-            apiKey = "AIzaSyTestKey123456",
+            apiKey = sampleKey,
             nowMillis = 1_000_000L
         )
         assertNotNull(parsed)
@@ -500,6 +512,166 @@ class ExampleUnitTest {
         assertTrue(parsedErr.contains("Map Tiles API"))
 
         assertEquals("Sin API key", GoogleMapTilesHelper.maskApiKey(""))
-        assertEquals("AIzaSy…3456", GoogleMapTilesHelper.maskApiKey("AIzaSyTestKey123456"))
+        assertEquals("sample…3456", GoogleMapTilesHelper.maskApiKey(sampleKey))
+    }
+
+    @Test
+    fun backupRestoreRoundTripPreservesSessionAndRecordsAndRejectsInvalidJson() {
+        val session = ActiveSimulatorSession(
+            cameraConfig = CameraConfig(
+                presetId = "custom",
+                name = "Pringles Sierra",
+                geometry = ContainerGeometry.CYLINDER,
+                diameterOrDepthMm = 75.0,
+                heightMm = 230.0,
+                paperArcDegrees = 260.0,
+                azimuthDeg = 175.0,
+                tiltDeg = 22.0,
+                paperType = PaperType.ILFORD_MG_RC
+            ),
+            location = GeoLocation(40.75, -3.99, "Guadarrama"),
+            window = AstronomicalWindow(
+                type = AstronomicalWindowType.CUSTOM,
+                year = 2027,
+                startDayOfYear = 80,
+                endDayOfYear = 172,
+                customLabel = "Primavera"
+            ),
+            atmosphere = AtmosphereSettings(
+                atmosphericRefraction = true,
+                cloudyWeather = true,
+                cloudCoverPercent = 35
+            ),
+            horizonProfile = HorizonObstructionProfile(listOf(4f, 8f, 12f, 18f, 24f, 16f, 10f, 5f))
+        )
+        val payload = EstenopoBackupPayload(
+            exportedAtMillis = 1_750_000_000_000L,
+            activeSession = session,
+            savedCameras = listOf(
+                SavedCameraEntity(
+                    name = "Lata 500",
+                    geometryName = ContainerGeometry.CYLINDER.name,
+                    diameterOrDepthMm = 66.0,
+                    widthMm = 160.0,
+                    heightMm = 155.0,
+                    paperArcDegrees = 280.0,
+                    pinholeDiameterMm = 0.36,
+                    azimuthDeg = 180.0,
+                    tiltDeg = 18.0,
+                    paperTypeName = PaperType.FOMASPEED_PAN_N_312.name,
+                    latitude = 40.4,
+                    longitude = -3.7,
+                    locationLabel = "Madrid",
+                    createdAt = 1_750_000_000_000L
+                )
+            ),
+            deployedCameras = listOf(
+                DeployedCameraEntity(
+                    name = "Poste Mirador",
+                    geometryName = ContainerGeometry.CYLINDER.name,
+                    diameterOrDepthMm = 66.0,
+                    widthMm = 160.0,
+                    heightMm = 105.0,
+                    paperArcDegrees = 280.0,
+                    pinholeDiameterMm = 0.36,
+                    azimuthDeg = 185.0,
+                    tiltDeg = 15.0,
+                    paperTypeName = PaperType.ILFORD_MG_RC.name,
+                    latitude = 40.5,
+                    longitude = -3.8,
+                    locationLabel = "Mirador",
+                    installedAtMillis = 1_750_000_000_000L,
+                    pickupAtMillis = 1_755_000_000_000L,
+                    reminderEnabled = true,
+                    isCollected = false,
+                    notes = "Bajo la barandilla"
+                )
+            ),
+            customExposures = listOf(
+                ExposurePresetEntity(
+                    title = "Otoño Pirineos",
+                    category = "Solarigrafía",
+                    windowTypeName = AstronomicalWindowType.CUSTOM.name,
+                    startDayOfYear = 266,
+                    endDayOfYear = 355,
+                    durationLabel = "90 días",
+                    idealFStopRange = "f/200",
+                    recommendedPaper = "Ilford Multigrade V RC",
+                    climateNote = "Mixto",
+                    description = "Ruta pirenaica",
+                    isCustom = true
+                )
+            )
+        )
+
+        val json = BackupRestoreManager.serializeBackup(payload)
+        val restored = BackupRestoreManager.deserializeBackup(json)
+        assertNotNull(restored)
+        val restoredActive = restored!!.activeSession
+        assertNotNull(restoredActive)
+        assertEquals("Pringles Sierra", restoredActive!!.cameraConfig.name)
+        assertEquals(2027, restoredActive.window.year)
+        assertEquals(24f, restoredActive.horizonProfile.sectorElevationsDeg[4], 0.01f)
+        assertEquals(1, restored.savedCameras.size)
+        assertEquals("Lata 500", restored.savedCameras.first().name)
+        assertEquals(1, restored.deployedCameras.size)
+        assertEquals("Bajo la barandilla", restored.deployedCameras.first().notes)
+        assertEquals(1, restored.customExposures.size)
+        assertEquals("Otoño Pirineos", restored.customExposures.first().title)
+
+        val sessionJson = BackupRestoreManager.serializeSession(session)
+        val restoredSession = BackupRestoreManager.deserializeSession(sessionJson)
+        assertNotNull(restoredSession)
+        assertEquals(40.75, restoredSession!!.location.latitude, 0.0001)
+
+        assertNull(BackupRestoreManager.deserializeBackup("not-valid-json"))
+        assertNull(BackupRestoreManager.deserializeBackup("""{"format":"other_app"}"""))
+    }
+
+    @Test
+    fun photoHorizonCalibrationUpdatesSkylineSectorsNearCameraAim() {
+        val calibrated = SolarAstronomyEngine.calibrateHorizonFromPhotoPoints(
+            pointsUv = listOf(
+                0.20f to 0.35f,
+                0.50f to 0.30f,
+                0.80f to 0.35f
+            ),
+            photoAzimuthDeg = 180.0, // South -> sector 4
+            photoTiltDeg = 10.0,
+            photoFovH = 80.0,
+            photoFovV = 60.0,
+            baseProfile = HorizonObstructionProfile.CLEAR
+        )
+        // Upper half points (v=0.30..0.35) with camera tilted +10° should raise South sector (> 15°)
+        assertTrue(calibrated.sectorElevationsDeg[4] > 15f)
+        // North sector (index 0, opposite to camera view) stays unaffected
+        assertEquals(0f, calibrated.sectorElevationsDeg[0], 0.01f)
+    }
+
+    @Test
+    fun placeSearchNominatimParserClampsAndFiltersEntries() {
+        val json = """
+            [
+              {"lat": "40.4168", "lon": "-3.7038", "display_name": "Madrid, España"},
+              {"lat": "95.0", "lon": "-200.0", "display_name": "Extreme Polar Point"},
+              {"lat": "bad", "lon": "0.0", "display_name": "Invalid"},
+              {"lat": "48.8566", "lon": "2.3522", "display_name": ""}
+            ]
+        """.trimIndent()
+        val results = PlaceSearchService.parseNominatimJson(json)
+        assertEquals(2, results.size)
+        assertEquals("Madrid, España", results[0].displayName)
+        assertEquals(85.0, results[1].latitude, 0.001)
+        assertEquals(-180.0, results[1].longitude, 0.001)
+    }
+
+    @Test
+    fun viewerModesExcludeOpticsAndExposureSeedsExcludePaperReferences() {
+        assertEquals(4, ViewerDisplayMode.entries.size)
+        assertFalse(ViewerDisplayMode.entries.any { it.name == "OPTICS" })
+
+        val seeds = EstenopoDatabase.defaultExposureSeeds()
+        assertTrue(seeds.isNotEmpty())
+        assertFalse(seeds.any { it.category.contains("Papel", ignoreCase = true) })
     }
 }

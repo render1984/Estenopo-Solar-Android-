@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -63,6 +64,10 @@ import com.example.domain.OpticsMetrics
 import com.example.domain.SolarAstronomyEngine
 import com.example.domain.SolarDomeArc3D
 import com.example.domain.SunRaySample3D
+import com.example.i18n.AppStrings
+import com.example.i18n.DomainLocalizer
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.LocalAppStrings
 import com.example.ui.theme.CelestialCyan
 import com.example.ui.theme.MonoMetricSmall
 import com.example.ui.theme.SolarAmber
@@ -77,10 +82,16 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-enum class Camera3DViewMode(val label: String) {
-    ORBIT("Órbita 3D"),
-    PINHOLE_PERSPECTIVE("Perspectiva"),
-    ZENITH("Cénit")
+enum class Camera3DViewMode {
+    ORBIT,
+    PINHOLE_PERSPECTIVE,
+    ZENITH;
+
+    fun label(strings: AppStrings): String = when (this) {
+        ORBIT -> strings.view3dOrbit
+        PINHOLE_PERSPECTIVE -> strings.view3dPerspective
+        ZENITH -> strings.view3dZenith
+    }
 }
 
 private data class Scene3DSnapshot(
@@ -106,9 +117,13 @@ fun SolarDome3DCanvas(
     autoRotate: Boolean,
     onToggleAutoRotate: () -> Unit,
     onSelectViewMode: (Camera3DViewMode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overlayTopPadding: Dp = 0.dp,
+    overlayBottomPadding: Dp = 0.dp
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val activeLang = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
     val renderer = remember { SolarDome3DRenderer() }
     var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
 
@@ -116,6 +131,11 @@ fun SolarDome3DCanvas(
     var pitchDeg by remember { mutableFloatStateOf(26f) }
     var distance by remember { mutableFloatStateOf(19.5f) }
     var isPlayingSunRay by remember { mutableStateOf(false) }
+
+    LaunchedEffect(strings.compassDirections) {
+        renderer.setCompassDirections(strings.compassDirections)
+        glViewRef?.requestRender()
+    }
 
     // Playback loop for animated 3D sun ray along the day
     LaunchedEffect(sunRayEnabled, isPlayingSunRay, sunRayDayOfYear) {
@@ -236,7 +256,7 @@ fun SolarDome3DCanvas(
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(8.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 8.dp + overlayTopPadding, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Camera3DViewMode.entries.forEach { m ->
@@ -255,7 +275,7 @@ fun SolarDome3DCanvas(
                         .testTag("cam3d_mode_${m.name}")
                 ) {
                     Text(
-                        text = m.label,
+                        text = m.label(strings),
                         style = MonoMetricSmall,
                         color = if (active) SolarAmber else Color(0xFFD0D9E8),
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
@@ -272,7 +292,7 @@ fun SolarDome3DCanvas(
                 .padding(
                     start = 8.dp,
                     end = 8.dp,
-                    bottom = if (sunRayEnabled) 96.dp else 32.dp
+                    bottom = (if (sunRayEnabled) 96.dp else 32.dp) + overlayBottomPadding
                 ),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -300,13 +320,13 @@ fun SolarDome3DCanvas(
                 ) {
                     Icon(
                         imageVector = Icons.Default.WbSunny,
-                        contentDescription = "Simular rayo solar",
+                        contentDescription = strings.cdSimSunRay,
                         tint = if (sunRayEnabled) SolarAmber else Color(0xFFB4C0D4),
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (sunRayEnabled) "Rayo ON" else "Rayo 3D",
+                        text = if (sunRayEnabled) strings.sunRayOn else strings.sunRay3d,
                         style = MonoMetricSmall,
                         color = if (sunRayEnabled) SolarAmber else Color(0xFFD0D9E8)
                     )
@@ -333,13 +353,13 @@ fun SolarDome3DCanvas(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.RotateRight,
-                            contentDescription = "Auto-rotar escena 3D",
+                            contentDescription = strings.cdAutoRotate3d,
                             tint = if (autoRotate) CelestialCyan else Color(0xFFB4C0D4),
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (autoRotate) "Girando" else "Rotar",
+                            text = if (autoRotate) strings.rotatingLabel else strings.rotateLabel,
                             style = MonoMetricSmall,
                             color = if (autoRotate) CelestialCyan else Color(0xFFB4C0D4)
                         )
@@ -353,11 +373,11 @@ fun SolarDome3DCanvas(
             val wholeH = sunRayHour.toInt()
             val mins = (((sunRayHour - wholeH) * 60.0).roundToInt()).coerceIn(0, 59)
             val timeStr = "%02d:%02d".format(wholeH, mins)
-            val dateStr = SolarAstronomyEngine.formatDayOfYear(sunRayDayOfYear)
+            val dateStr = DomainLocalizer.formatDayOfYear(sunRayDayOfYear, activeLang)
             val statusStr = when {
-                sunRaySample == null || !sunRaySample.isAboveHorizon -> "Bajo horizonte"
-                sunRaySample.isInsidePaper -> "Impacto invertido OK"
-                else -> "Fuera del papel"
+                sunRaySample == null || !sunRaySample.isAboveHorizon -> strings.sunBelowHorizon
+                sunRaySample.isInsidePaper -> strings.sunHitOk
+                else -> strings.sunOutsidePaper
             }
 
             Surface(
@@ -366,7 +386,7 @@ fun SolarDome3DCanvas(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, bottom = 30.dp)
+                    .padding(start = 8.dp, end = 8.dp, bottom = 30.dp + overlayBottomPadding)
                     .border(1.dp, Color(0xFF33415C), RoundedCornerShape(12.dp))
             ) {
                 Column(
@@ -385,9 +405,9 @@ fun SolarDome3DCanvas(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(
-                                SolarAstronomyEngine.DAY_JUNE_SOLSTICE to "Ver",
-                                SolarAstronomyEngine.DAY_MARCH_EQUINOX to "Eq",
-                                SolarAstronomyEngine.DAY_DEC_SOLSTICE to "Inv"
+                                SolarAstronomyEngine.DAY_JUNE_SOLSTICE to strings.shortSummer,
+                                SolarAstronomyEngine.DAY_MARCH_EQUINOX to strings.shortEquinox,
+                                SolarAstronomyEngine.DAY_DEC_SOLSTICE to strings.shortWinter
                             ).forEach { (d, lbl) ->
                                 val sel = kotlin.math.abs(sunRayDayOfYear - d) <= 2
                                 Surface(
@@ -425,7 +445,7 @@ fun SolarDome3DCanvas(
                             ) {
                                 Icon(
                                     imageVector = if (isPlayingSunRay) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Reproducir trayecto solar",
+                                    contentDescription = strings.cdPlaySunRay,
                                     tint = SolarAmber,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -669,9 +689,17 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
 
     private val compassTexIds = IntArray(4)
     private var compassQuadVboId = 0
+    @Volatile private var pendingCompassDirs: List<String>? = null
+    private var activeCompassDirs: List<String> = listOf("N", "E", "S", "O")
 
     fun updateScene(snapshot: Scene3DSnapshot) {
         pendingSnapshot = snapshot
+    }
+
+    fun setCompassDirections(dirs: List<String>) {
+        if (dirs.size == 4) {
+            pendingCompassDirs = dirs
+        }
     }
 
     fun setCameraState(mode: Camera3DViewMode, yawOffset: Float, pitch: Float, dist: Float) {
@@ -698,10 +726,15 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
         lastConfig = null
         lastMetrics = null
         lastSunRaySample = null
+        compassTexIds.fill(0)
+        compassQuadVboId = 0
 
         initShaders()
         buildStaticSkyAndGrid()
-        initCompassTextures()
+        val dirs = pendingCompassDirs ?: activeCompassDirs
+        activeCompassDirs = dirs
+        pendingCompassDirs = null
+        initCompassTextures(dirs)
         lastFrameNanos = System.nanoTime()
 
         pendingSnapshot?.let {
@@ -722,6 +755,15 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
             activeSnapshot = snap
             syncDirtyGpuBuffers(snap)
             pendingSnapshot = null
+        }
+
+        val newDirs = pendingCompassDirs
+        if (newDirs != null && newDirs != activeCompassDirs) {
+            activeCompassDirs = newDirs
+            pendingCompassDirs = null
+            initCompassTextures(newDirs)
+        } else {
+            pendingCompassDirs = null
         }
 
         if (autoRotate && cameraMode == Camera3DViewMode.ORBIT) {
@@ -1513,13 +1555,16 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
         }
     }
 
-    private fun initCompassTextures() {
-        GLES20.glGenTextures(4, compassTexIds, 0)
+    private fun initCompassTextures(dirs: List<String>) {
+        if (compassTexIds[0] == 0) {
+            GLES20.glGenTextures(4, compassTexIds, 0)
+        }
+        val safeDirs = if (dirs.size == 4) dirs else listOf("N", "E", "S", "O")
         val specs = listOf(
-            "N" to android.graphics.Color.rgb(56, 189, 248),
-            "E" to android.graphics.Color.rgb(203, 213, 225),
-            "S" to android.graphics.Color.rgb(245, 166, 35),
-            "O" to android.graphics.Color.rgb(203, 213, 225)
+            safeDirs[0] to android.graphics.Color.rgb(56, 189, 248),
+            safeDirs[1] to android.graphics.Color.rgb(203, 213, 225),
+            safeDirs[2] to android.graphics.Color.rgb(245, 166, 35),
+            safeDirs[3] to android.graphics.Color.rgb(203, 213, 225)
         )
         specs.forEachIndexed { idx, (letter, colorInt) ->
             val bmp = createCompassBadgeBitmap(letter, colorInt)
@@ -1532,24 +1577,26 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
             bmp.recycle()
         }
 
-        val quadData = FloatArrayBuilder(32).apply {
-            val coords = floatArrayOf(
-                -0.8f, 0f, -0.8f, 0f, 0f,
-                -0.8f, 0f, 0.8f, 0f, 1f,
-                0.8f, 0f, 0.8f, 1f, 1f,
-                -0.8f, 0f, -0.8f, 0f, 0f,
-                0.8f, 0f, 0.8f, 1f, 1f,
-                0.8f, 0f, -0.8f, 1f, 0f
-            )
-            coords.forEach { add(it) }
+        if (compassQuadVboId == 0) {
+            val quadData = FloatArrayBuilder(32).apply {
+                val coords = floatArrayOf(
+                    -0.8f, 0f, -0.8f, 0f, 0f,
+                    -0.8f, 0f, 0.8f, 0f, 1f,
+                    0.8f, 0f, 0.8f, 1f, 1f,
+                    -0.8f, 0f, -0.8f, 0f, 0f,
+                    0.8f, 0f, 0.8f, 1f, 1f,
+                    0.8f, 0f, -0.8f, 1f, 0f
+                )
+                coords.forEach { add(it) }
+            }
+            val bufArr = IntArray(1)
+            GLES20.glGenBuffers(1, bufArr, 0)
+            compassQuadVboId = bufArr[0]
+            val fb = quadData.toDirectFloatBuffer()
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, compassQuadVboId)
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, quadData.size * BYTES_PER_FLOAT, fb, GLES20.GL_STATIC_DRAW)
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
         }
-        val bufArr = IntArray(1)
-        GLES20.glGenBuffers(1, bufArr, 0)
-        compassQuadVboId = bufArr[0]
-        val fb = quadData.toDirectFloatBuffer()
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, compassQuadVboId)
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, quadData.size * BYTES_PER_FLOAT, fb, GLES20.GL_STATIC_DRAW)
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
     }
 
     private fun createCompassBadgeBitmap(letter: String, accentColor: Int): Bitmap {

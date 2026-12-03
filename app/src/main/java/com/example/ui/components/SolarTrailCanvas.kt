@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.os.Build
+import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,16 +9,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,10 +61,16 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.domain.AstronomicalWindow
 import com.example.domain.AtmosphereSettings
 import com.example.domain.CameraConfig
@@ -66,6 +81,10 @@ import com.example.domain.PhotoOverlayState
 import com.example.domain.SolarDomeArc3D
 import com.example.domain.SolarTrailCurve
 import com.example.domain.SunRaySample3D
+import com.example.i18n.AppStrings
+import com.example.i18n.DomainLocalizer
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.LocalAppStrings
 import com.example.service.PhotoExifHelper
 import com.example.ui.theme.CelestialCyan
 import com.example.ui.theme.MonoMetricSmall
@@ -85,12 +104,18 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 
-enum class ViewerDisplayMode(val label: String) {
-    PAPER_REAL("Papel"),
-    SIM_3D("3D"),
-    PHOTO_OVERLAY("Foto"),
-    TECHNICAL_TRAILS("Trazas"),
-    OPTICS("Óptica")
+enum class ViewerDisplayMode {
+    PAPER_REAL,
+    SIM_3D,
+    PHOTO_OVERLAY,
+    TECHNICAL_TRAILS;
+
+    fun label(strings: AppStrings): String = when (this) {
+        PAPER_REAL -> strings.modePaper
+        SIM_3D -> strings.mode3d
+        PHOTO_OVERLAY -> strings.modePhoto
+        TECHNICAL_TRAILS -> strings.modeTrails
+    }
 }
 
 @Composable
@@ -116,15 +141,21 @@ fun SolarVisualizationCard(
     photoCurves: List<SolarTrailCurve>,
     photoHorizonCurve: List<Pair<Float, Float>>,
     photoPinholeOutline: List<List<Pair<Float, Float>>>,
+    photoTouchMode: PhotoTouchMode = PhotoTouchMode.ALIGN_TRAILS,
+    onSelectPhotoTouchMode: (PhotoTouchMode) -> Unit = {},
     onTakePhotoClick: () -> Unit,
     onPickPhotoClick: () -> Unit,
     onDragPhotoOrientation: (Double, Double) -> Unit,
+    onHorizonStrokeFinished: (List<Pair<Float, Float>>) -> Unit = {},
     viewMode3D: Camera3DViewMode,
     autoRotate3D: Boolean,
     onSelectViewMode3D: (Camera3DViewMode) -> Unit,
     onToggleAutoRotate3D: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isCompactHeight: Boolean = false
 ) {
+    val activeLang = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
     val paperAspect = (metrics.optimalPaperWidthMm / metrics.optimalPaperHeightMm)
         .toFloat()
         .coerceIn(1.15f, 2.15f)
@@ -146,19 +177,25 @@ fun SolarVisualizationCard(
         ) {
             Text(
                 text = when (mode) {
-                    ViewerDisplayMode.PAPER_REAL -> "${config.paperType.shortName} · ${if (showNegativePaper) "Negativo" else "Positivo"}"
-                    ViewerDisplayMode.SIM_3D -> "BÓVEDA 3D GPU · Az ${config.azimuthDeg.roundToInt()}° · Incl ${config.tiltDeg.roundToInt()}°"
+                    ViewerDisplayMode.PAPER_REAL ->
+                        "${DomainLocalizer.paperShortName(config.paperType, activeLang)} · ${if (showNegativePaper) strings.paperNegative else strings.paperPositive}"
+                    ViewerDisplayMode.SIM_3D ->
+                        "${strings.strip3dPrefix} · ${strings.azShort} ${config.azimuthDeg.roundToInt()}° · ${strings.tiltShort} ${config.tiltDeg.roundToInt()}°"
                     ViewerDisplayMode.PHOTO_OVERLAY -> {
                         val m = photoOverlay.metadata
-                        if (m == null) "SUPERPOSICIÓN FOTO + EXIF"
-                        else "${m.cameraMakeModel ?: "Foto"} · ${photoOverlay.activeFocal35mm.roundToInt()}mm eq."
+                        if (m == null) strings.stripPhotoDefault
+                        else "${m.cameraMakeModel ?: strings.modePhoto} · ${photoOverlay.activeFocal35mm.roundToInt()} ${strings.mmEqShort}"
                     }
-                    ViewerDisplayMode.TECHNICAL_TRAILS -> "PAPEL ${metrics.optimalPaperWidthMm.roundToInt()}×${metrics.optimalPaperHeightMm.roundToInt()} mm"
-                    ViewerDisplayMode.OPTICS -> "CORTE ${config.geometry.label.uppercase()} · f/${metrics.fStop.roundToInt()}"
+                    ViewerDisplayMode.TECHNICAL_TRAILS ->
+                        "${strings.stripPaperPrefix} ${metrics.optimalPaperWidthMm.roundToInt()}×${metrics.optimalPaperHeightMm.roundToInt()} mm"
                 },
                 style = MonoMetricSmall,
-                color = Color(0xFFE7DFD0)
+                color = Color(0xFFE7DFD0),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
+            Spacer(modifier = Modifier.width(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (mode == ViewerDisplayMode.PAPER_REAL) {
                     Surface(
@@ -170,9 +207,10 @@ fun SolarVisualizationCard(
                             .testTag("toggle_negative_paper")
                     ) {
                         Text(
-                            text = if (showNegativePaper) "Ver invertido" else "Ver negativo",
+                            text = if (showNegativePaper) strings.paperViewPositive else strings.paperViewNegative,
                             style = MonoMetricSmall,
                             color = SolarAmber,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -195,18 +233,25 @@ fun SolarVisualizationCard(
         Spacer(modifier = Modifier.height(8.dp))
 
         // Main Canvas Container with Expand / Zoom Button
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
                     when {
-                        mode == ViewerDisplayMode.SIM_3D -> Modifier.height(if (sunRayEnabled) 336.dp else 290.dp)
-                        mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata == null -> Modifier.height(260.dp)
-                        mode == ViewerDisplayMode.PHOTO_OVERLAY -> Modifier.aspectRatio(photoAspect)
-                        else -> Modifier.aspectRatio(if (mode == ViewerDisplayMode.OPTICS) 1.65f else paperAspect)
+                        mode == ViewerDisplayMode.SIM_3D ->
+                            Modifier.height(if (isCompactHeight) (if (sunRayEnabled) 250.dp else 210.dp) else (if (sunRayEnabled) 336.dp else 290.dp))
+                        mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata == null ->
+                            Modifier.height(if (isCompactHeight) 205.dp else 260.dp)
+                        mode == ViewerDisplayMode.PHOTO_OVERLAY && isCompactHeight ->
+                            Modifier.heightIn(max = 240.dp)
+                        mode == ViewerDisplayMode.PHOTO_OVERLAY ->
+                            Modifier.aspectRatio(photoAspect)
+                        else ->
+                            Modifier.aspectRatio(paperAspect)
                     }
                 )
                 .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF05070D))
                 .border(1.dp, Color(0xFF28344D), RoundedCornerShape(12.dp))
                 .then(
                     if (mode != ViewerDisplayMode.SIM_3D && mode != ViewerDisplayMode.PHOTO_OVERLAY) {
@@ -215,8 +260,19 @@ fun SolarVisualizationCard(
                         Modifier
                     }
                 )
-                .testTag("visualization_canvas_box")
+                .testTag("visualization_canvas_box"),
+            contentAlignment = Alignment.Center
         ) {
+            val contentModifier = if (mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata != null && isCompactHeight) {
+                val boxAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else photoAspect
+                if (boxAspect > photoAspect) {
+                    Modifier.fillMaxHeight().aspectRatio(photoAspect)
+                } else {
+                    Modifier.fillMaxWidth().aspectRatio(photoAspect)
+                }
+            } else {
+                Modifier.fillMaxSize()
+            }
             when (mode) {
                 ViewerDisplayMode.PAPER_REAL -> RealisticPaperCanvas(
                     config = config,
@@ -226,7 +282,7 @@ fun SolarVisualizationCard(
                     horizonCurve = horizonCurve,
                     horizonProfile = horizonProfile,
                     isNegativeView = showNegativePaper,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = contentModifier
                 )
                 ViewerDisplayMode.SIM_3D -> SolarDome3DCanvas(
                     config = config,
@@ -252,23 +308,69 @@ fun SolarVisualizationCard(
                     config = config,
                     metrics = metrics,
                     interactiveDragEnabled = true,
+                    touchMode = photoTouchMode,
                     onTakePhotoClick = onTakePhotoClick,
                     onPickPhotoClick = onPickPhotoClick,
                     onDragOrientation = onDragPhotoOrientation,
-                    modifier = Modifier.fillMaxSize()
+                    onHorizonStrokeFinished = onHorizonStrokeFinished,
+                    modifier = contentModifier
                 )
                 ViewerDisplayMode.TECHNICAL_TRAILS -> TechnicalTrailsCanvas(
                     config = config,
                     metrics = metrics,
                     curves = curves,
                     horizonCurve = horizonCurve,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = contentModifier
                 )
-                ViewerDisplayMode.OPTICS -> OpticalDiagramCanvas(
-                    config = config,
-                    metrics = metrics,
-                    modifier = Modifier.fillMaxSize()
-                )
+            }
+
+            if (mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata != null) {
+                Surface(
+                    color = Color(0xCC0A0D14),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 8.dp, bottom = 28.dp)
+                        .border(1.dp, Color(0xFF2D3B55), RoundedCornerShape(10.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val alignSelected = photoTouchMode != PhotoTouchMode.PAINT_HORIZON
+                        Surface(
+                            color = if (alignSelected) SolarAmber else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectPhotoTouchMode(PhotoTouchMode.ALIGN_TRAILS) }
+                                .testTag("photo_inline_mode_align")
+                        ) {
+                            Text(
+                                text = strings.photoModeAlign,
+                                style = MonoMetricSmall,
+                                color = if (alignSelected) Color(0xFF0A0D14) else Color(0xFFE2E8F0),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        val horizonSelected = photoTouchMode == PhotoTouchMode.PAINT_HORIZON
+                        Surface(
+                            color = if (horizonSelected) SolarAmber else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectPhotoTouchMode(PhotoTouchMode.PAINT_HORIZON) }
+                                .testTag("photo_inline_mode_horizon")
+                        ) {
+                            Text(
+                                text = strings.photoModeHorizon,
+                                style = MonoMetricSmall,
+                                color = if (horizonSelected) Color(0xFF0A0D14) else Color(0xFFE2E8F0),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             // Expand / Zoom trigger button (48dp touch target)
@@ -278,7 +380,7 @@ fun SolarVisualizationCard(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(8.dp)
-                    .size(40.dp)
+                    .size(48.dp)
                     .border(1.dp, Color(0xFF33415C), CircleShape)
             ) {
                 IconButton(
@@ -289,15 +391,15 @@ fun SolarVisualizationCard(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Fullscreen,
-                        contentDescription = "Ampliar visualización",
+                        contentDescription = strings.cdExpandViewer,
                         tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
 
             // Bottom subtle orientation / atmosphere bar
-            if (mode != ViewerDisplayMode.OPTICS && !(mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata == null)) {
+            if (!(mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata == null)) {
                 val activeAz = if (mode == ViewerDisplayMode.PHOTO_OVERLAY) photoOverlay.overlayAzimuthDeg else config.azimuthDeg
                 val activeFovH = if (mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata != null) {
                     PhotoExifHelper.computeRectilinearFov(
@@ -308,9 +410,9 @@ fun SolarVisualizationCard(
                 } else {
                     metrics.horizontalFovDeg
                 }
-                val centerDir = compassShortLabel(activeAz)
-                val leftDir = compassShortLabel((activeAz - activeFovH / 2.0 + 360.0) % 360.0)
-                val rightDir = compassShortLabel((activeAz + activeFovH / 2.0) % 360.0)
+                val centerDir = compassShortLabel(activeAz, strings)
+                val leftDir = compassShortLabel((activeAz - activeFovH / 2.0 + 360.0) % 360.0, strings)
+                val rightDir = compassShortLabel((activeAz + activeFovH / 2.0) % 360.0, strings)
 
                 Row(
                     modifier = Modifier
@@ -322,7 +424,7 @@ fun SolarVisualizationCard(
                 ) {
                     Text(leftDir, style = MonoMetricSmall, color = Color(0xFFB4C0D4))
                     Text(
-                        "$centerDir ${activeAz.roundToInt()}° · ${if (atmosphere.cloudyWeather) "Nubes ${atmosphere.cloudCoverPercent}%" else "Despejado"}",
+                        "$centerDir ${activeAz.roundToInt()}° · ${if (atmosphere.cloudyWeather) "${strings.cloudsLabel} ${atmosphere.cloudCoverPercent}%" else strings.clearSkyLabel}",
                         style = MonoMetricSmall,
                         color = SolarAmber
                     )
@@ -341,43 +443,42 @@ fun SolarVisualizationCard(
             when (mode) {
                 ViewerDisplayMode.TECHNICAL_TRAILS -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        LegendDot(TrailSummerGold, "Verano")
-                        LegendDot(TrailEquinoxCopper, "Equin.")
-                        LegendDot(TrailWinterCyan, "Invierno")
+                        LegendDot(TrailSummerGold, strings.legendSummer)
+                        LegendDot(TrailEquinoxCopper, strings.legendEquinox)
+                        LegendDot(TrailWinterCyan, strings.legendWinter)
                     }
                 }
                 ViewerDisplayMode.SIM_3D -> {
                     Text(
-                        text = "Arrastra para orbitar 360° · Pellizca para zoom · Cono FOV + Bóveda",
+                        text = strings.sim3dHint,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFAAB7CE)
+                        color = Color(0xFFAAB7CE),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
                 ViewerDisplayMode.PHOTO_OVERLAY -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        LegendDot(TrailSummerGold, "Sol")
-                        LegendDot(CelestialCyan, "Marco estenopo")
-                        LegendDot(Color(0xFFE2E8F0), "Horizonte")
+                        LegendDot(TrailSummerGold, strings.legendSun)
+                        LegendDot(CelestialCyan, strings.legendPinholeFrame)
+                        LegendDot(Color(0xFFE2E8F0), strings.legendHorizon)
                     }
                 }
                 ViewerDisplayMode.PAPER_REAL -> {
                     Text(
-                        text = "${config.paperType.visualProfile.surfaceFinish} · ISO ${config.paperType.isoEquivalent.roundToInt()} · Toca para ampliar",
+                        text = "${DomainLocalizer.paperSurfaceFinish(config.paperType, activeLang)} · ISO ${config.paperType.isoEquivalent.roundToInt()} · ${strings.tapToExpand}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFAAB7CE)
-                    )
-                }
-                ViewerDisplayMode.OPTICS -> {
-                    Text(
-                        text = "Estenopo ${"%.2f".format(config.pinholeDiameterMm)} mm (Ópt ${"%.2f".format(metrics.rayleighPinholeMm)} mm)",
-                        style = MonoMetricSmall,
-                        color = SolarAmber
+                        color = Color(0xFFAAB7CE),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
             if (mode != ViewerDisplayMode.PAPER_REAL && mode != ViewerDisplayMode.SIM_3D && mode != ViewerDisplayMode.PHOTO_OVERLAY) {
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Toca para ampliar",
+                    text = strings.tapToExpand,
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF8C9AB3)
                 )
@@ -392,6 +493,7 @@ fun ExpandedVisualizationDialog(
     initialNegative: Boolean,
     initialViewMode3D: Camera3DViewMode,
     initialAutoRotate3D: Boolean,
+    initialPhotoTouchMode: PhotoTouchMode = PhotoTouchMode.ALIGN_TRAILS,
     config: CameraConfig,
     metrics: OpticsMetrics,
     window: AstronomicalWindow,
@@ -411,12 +513,17 @@ fun ExpandedVisualizationDialog(
     photoPinholeOutline: List<List<Pair<Float, Float>>>,
     onTakePhotoClick: () -> Unit,
     onPickPhotoClick: () -> Unit,
+    onDragPhotoOrientation: (Double, Double) -> Unit = { _, _ -> },
+    onHorizonStrokeFinished: (List<Pair<Float, Float>>) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val activeLang = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
     var mode by remember { mutableStateOf(initialMode) }
     var isNegative by remember { mutableStateOf(initialNegative) }
     var viewMode3D by remember { mutableStateOf(initialViewMode3D) }
     var autoRotate3D by remember { mutableStateOf(initialAutoRotate3D) }
+    var fullscreenPhotoMode by remember { mutableStateOf(initialPhotoTouchMode) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
@@ -427,145 +534,110 @@ fun ExpandedVisualizationDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        DisposableEffect(dialogWindow) {
+            if (dialogWindow != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = dialogWindow.attributes
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    dialogWindow.attributes = lp
+                }
+                val controller = WindowCompat.getInsetsController(dialogWindow, view)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.isAppearanceLightStatusBars = false
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+            onDispose {
+                if (dialogWindow != null) {
+                    val controller = WindowCompat.getInsetsController(dialogWindow, view)
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+
         Surface(
-            color = Color(0xFF06090F),
+            color = Color(0xFF030509),
             modifier = Modifier.fillMaxSize()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Top toolbar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (mode == ViewerDisplayMode.PAPER_REAL) {
-                                "${config.paperType.displayName} (${if (isNegative) "Negativo directo" else "Positivo escaneado"})"
-                            } else {
-                                "${config.name} · ${mode.label}"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Color(0xFFF5EFE6)
-                        )
-                        Text(
-                            text = if (mode == ViewerDisplayMode.SIM_3D) {
-                                "Motor OpenGL ES 2.0 (GPU) · Arrastra para rotar, pellizca para zoom"
-                            } else {
-                                "Zoom ${"%.1f".format(scale)}× · Pellizca o arrastra para inspeccionar detalles"
-                            },
-                            style = MonoMetricSmall,
-                            color = SolarAmber
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("btn_close_expanded_viewer")
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Cerrar vista ampliada", tint = Color.White)
-                    }
-                }
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isLandscapeCompact = maxWidth > maxHeight && maxHeight < 520.dp
 
-                // Mode switcher row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ViewerDisplayMode.entries.forEach { m ->
-                        FilterChip(
-                            selected = mode == m,
-                            onClick = { mode = m },
-                            label = { Text(m.label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF3A280A),
-                                selectedLabelColor = SolarAmber,
-                                labelColor = Color(0xFFB4C0D4)
-                            )
-                        )
+                // 1. True edge-to-edge full-screen viewport layer
+                if (mode == ViewerDisplayMode.SIM_3D) {
+                    SolarDome3DCanvas(
+                        config = config,
+                        metrics = metrics,
+                        domeArcs = domeArcs3D,
+                        horizonProfile = horizonProfile,
+                        sunRayEnabled = sunRayEnabled,
+                        sunRayDayOfYear = sunRayDayOfYear,
+                        sunRayHour = sunRayHour,
+                        sunRaySample = sunRaySample,
+                        onSunRayChange = onSunRayChange,
+                        viewMode = viewMode3D,
+                        autoRotate = autoRotate3D,
+                        onToggleAutoRotate = { autoRotate3D = !autoRotate3D },
+                        onSelectViewMode = { viewMode3D = it },
+                        overlayTopPadding = if (isLandscapeCompact) 54.dp else 88.dp,
+                        overlayBottomPadding = if (isLandscapeCompact) 28.dp else 36.dp,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    val targetAspect = when (mode) {
+                        ViewerDisplayMode.PHOTO_OVERLAY -> photoAspect
+                        else -> paperAspect
                     }
-                    if (mode == ViewerDisplayMode.PAPER_REAL) {
-                        FilterChip(
-                            selected = isNegative,
-                            onClick = { isNegative = !isNegative },
-                            label = { Text(if (isNegative) "Negativo" else "Positivo") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF0C2D42),
-                                selectedLabelColor = CelestialCyan,
-                                labelColor = Color(0xFFB4C0D4)
-                            )
-                        )
-                    }
-                }
-
-                // Interactive Pinch-to-Zoom & Pan viewport (or native GPU 3D surface)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(vertical = 8.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF030509))
-                        .border(1.dp, Color(0xFF25324D), RoundedCornerShape(16.dp))
-                        .then(
-                            if (mode != ViewerDisplayMode.SIM_3D) {
-                                Modifier.pointerInput(Unit) {
-                                    detectTransformGestures { _, pan, zoom, _ ->
-                                        val newScale = (scale * zoom).coerceIn(1f, 5f)
-                                        scale = newScale
-                                        if (newScale <= 1.02f) {
-                                            offset = Offset.Zero
-                                        } else {
-                                            val maxPanX = size.width * (newScale - 1f) / 2f
-                                            val maxPanY = size.height * (newScale - 1f) / 2f
-                                            offset = Offset(
-                                                x = (offset.x + pan.x).coerceIn(-maxPanX, maxPanX),
-                                                y = (offset.y + pan.y).coerceIn(-maxPanY, maxPanY)
-                                            )
+                    val allowZoomGestures = mode != ViewerDisplayMode.PHOTO_OVERLAY ||
+                        photoOverlay.metadata == null ||
+                        fullscreenPhotoMode == PhotoTouchMode.ZOOM_PAN
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF030509))
+                            .then(
+                                if (allowZoomGestures) {
+                                    Modifier.pointerInput(mode, fullscreenPhotoMode) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            val newScale = (scale * zoom).coerceIn(1f, 5f)
+                                            scale = newScale
+                                            if (newScale <= 1.02f) {
+                                                offset = Offset.Zero
+                                            } else {
+                                                val maxPanX = size.width * (newScale - 1f) / 2f
+                                                val maxPanY = size.height * (newScale - 1f) / 2f
+                                                offset = Offset(
+                                                    x = (offset.x + pan.x).coerceIn(-maxPanX, maxPanX),
+                                                    y = (offset.y + pan.y).coerceIn(-maxPanY, maxPanY)
+                                                )
+                                            }
                                         }
                                     }
+                                } else {
+                                    Modifier
                                 }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val fitModifier = if (mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata == null) {
+                            Modifier.fillMaxSize()
+                        } else {
+                            val containerAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else targetAspect
+                            if (containerAspect > targetAspect) {
+                                Modifier.fillMaxHeight().aspectRatio(targetAspect)
                             } else {
-                                Modifier
+                                Modifier.fillMaxWidth().aspectRatio(targetAspect)
                             }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (mode == ViewerDisplayMode.SIM_3D) {
-                        SolarDome3DCanvas(
-                            config = config,
-                            metrics = metrics,
-                            domeArcs = domeArcs3D,
-                            horizonProfile = horizonProfile,
-                            sunRayEnabled = sunRayEnabled,
-                            sunRayDayOfYear = sunRayDayOfYear,
-                            sunRayHour = sunRayHour,
-                            sunRaySample = sunRaySample,
-                            onSunRayChange = onSunRayChange,
-                            viewMode = viewMode3D,
-                            autoRotate = autoRotate3D,
-                            onToggleAutoRotate = { autoRotate3D = !autoRotate3D },
-                            onSelectViewMode = { viewMode3D = it },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
+                        }
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(
-                                    when (mode) {
-                                        ViewerDisplayMode.OPTICS -> 1.55f
-                                        ViewerDisplayMode.PHOTO_OVERLAY -> photoAspect
-                                        else -> paperAspect
-                                    }
-                                )
+                            modifier = fitModifier
                                 .graphicsLayer(
                                     scaleX = scale,
                                     scaleY = scale,
@@ -591,10 +663,12 @@ fun ExpandedVisualizationDialog(
                                     photoPinholeOutline = photoPinholeOutline,
                                     config = config,
                                     metrics = metrics,
-                                    interactiveDragEnabled = false,
+                                    interactiveDragEnabled = true,
+                                    touchMode = fullscreenPhotoMode,
                                     onTakePhotoClick = onTakePhotoClick,
                                     onPickPhotoClick = onPickPhotoClick,
-                                    onDragOrientation = { _, _ -> },
+                                    onDragOrientation = onDragPhotoOrientation,
+                                    onHorizonStrokeFinished = onHorizonStrokeFinished,
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 ViewerDisplayMode.TECHNICAL_TRAILS -> TechnicalTrailsCanvas(
@@ -604,79 +678,322 @@ fun ExpandedVisualizationDialog(
                                     horizonCurve = horizonCurve,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                ViewerDisplayMode.OPTICS -> OpticalDiagramCanvas(
-                                    config = config,
-                                    metrics = metrics,
-                                    modifier = Modifier.fillMaxSize()
-                                )
                                 ViewerDisplayMode.SIM_3D -> Unit
                             }
                         }
                     }
                 }
 
-                // Bottom quick zoom / 3D legend controls
-                if (mode == ViewerDisplayMode.SIM_3D) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            LegendDot(CelestialCyan, "Papel en bóveda")
-                            LegendDot(SolarAmber, "Ángulo FOV")
-                            LegendDot(TrailSummerGold, "Trazas solares")
+                // 2. Top floating translucent HUD bar (respecting display cutouts via safeDrawingPadding)
+                Surface(
+                    color = Color(0xB806090F),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .safeDrawingPadding()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF28344D), RoundedCornerShape(14.dp))
+                ) {
+                    if (isLandscapeCompact) {
+                        // Single ultra-compact row on landscape phones so viewport gets maximum vertical area
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LazyRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                items(ViewerDisplayMode.entries) { m ->
+                                    FilterChip(
+                                        selected = mode == m,
+                                        onClick = {
+                                            mode = m
+                                            scale = 1f
+                                            offset = Offset.Zero
+                                        },
+                                        label = { Text(m.label(strings), maxLines = 1) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = Color(0xFF3A280A),
+                                            selectedLabelColor = SolarAmber,
+                                            labelColor = Color(0xFFD0D9E8)
+                                        )
+                                    )
+                                }
+                                if (mode == ViewerDisplayMode.PAPER_REAL) {
+                                    item {
+                                        FilterChip(
+                                            selected = isNegative,
+                                            onClick = { isNegative = !isNegative },
+                                            label = {
+                                                Text(
+                                                    if (isNegative) strings.paperNegative else strings.paperPositive,
+                                                    maxLines = 1
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = Color(0xFF0C2D42),
+                                                selectedLabelColor = CelestialCyan,
+                                                labelColor = Color(0xFFD0D9E8)
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = if (mode == ViewerDisplayMode.SIM_3D) {
+                                    "${metrics.horizontalFovDeg.roundToInt()}°×${metrics.verticalFovDeg.roundToInt()}°"
+                                } else {
+                                    "${strings.expandedZoomLabel} ${"%.1f".format(scale)}×"
+                                },
+                                style = MonoMetricSmall,
+                                color = SolarAmber
+                            )
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("btn_close_expanded_viewer")
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = strings.cdCloseExpandedViewer,
+                                    tint = Color.White
+                                )
+                            }
                         }
-                        Text(
-                            text = "FOV ${metrics.horizontalFovDeg.roundToInt()}°×${metrics.verticalFovDeg.roundToInt()}°",
-                            style = MonoMetricSmall,
-                            color = CelestialCyan
-                        )
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1f to "1×", 2f to "2×", 3.5f to "3.5×").forEach { (z, lbl) ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (kotlin.math.abs(scale - z) < 0.25f) Color(0xFF3A280A) else Color(0xFF141B2B),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            scale = z
-                                            if (z == 1f) offset = Offset.Zero
-                                        }
-                                ) {
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = lbl,
+                                        text = if (mode == ViewerDisplayMode.PAPER_REAL) {
+                                            "${DomainLocalizer.paperDisplayName(config.paperType, activeLang)} (${if (isNegative) strings.paperNegativeDirect else strings.paperPositiveScanned})"
+                                        } else {
+                                            "${config.name} · ${mode.label(strings)}"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Color(0xFFF5EFE6),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (mode == ViewerDisplayMode.SIM_3D) {
+                                            strings.expanded3dSubtitle
+                                        } else {
+                                            "${strings.expandedZoomLabel} ${"%.1f".format(scale)}×${strings.expandedZoomHint}"
+                                        },
                                         style = MonoMetricSmall,
-                                        color = if (kotlin.math.abs(scale - z) < 0.25f) SolarAmber else Color(0xFFD0D9E8),
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        color = SolarAmber,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("btn_close_expanded_viewer")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = strings.cdCloseExpandedViewer,
+                                        tint = Color.White
                                     )
                                 }
                             }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFF141B2B),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, tint = CelestialCyan, modifier = Modifier.size(16.dp))
+                                items(ViewerDisplayMode.entries) { m ->
+                                    FilterChip(
+                                        selected = mode == m,
+                                        onClick = {
+                                            mode = m
+                                            scale = 1f
+                                            offset = Offset.Zero
+                                        },
+                                        label = { Text(m.label(strings)) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = Color(0xFF3A280A),
+                                            selectedLabelColor = SolarAmber,
+                                            labelColor = Color(0xFFB4C0D4)
+                                        )
+                                    )
+                                }
+                                if (mode == ViewerDisplayMode.PAPER_REAL) {
+                                    item {
+                                        FilterChip(
+                                            selected = isNegative,
+                                            onClick = { isNegative = !isNegative },
+                                            label = { Text(if (isNegative) strings.paperNegative else strings.paperPositive) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = Color(0xFF0C2D42),
+                                                selectedLabelColor = CelestialCyan,
+                                                labelColor = Color(0xFFB4C0D4)
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Bottom floating HUD bar (zoom controls or 3D legend)
+                Surface(
+                    color = Color(0xB806090F),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .safeDrawingPadding()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF28344D), RoundedCornerShape(14.dp))
+                ) {
+                    if (mode == ViewerDisplayMode.SIM_3D) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                LegendDot(CelestialCyan, strings.legendPaperDome)
+                                LegendDot(SolarAmber, strings.legendFovAngle)
+                                LegendDot(TrailSummerGold, strings.legendSolarTrails)
+                            }
+                            Text(
+                                text = "FOV ${metrics.horizontalFovDeg.roundToInt()}°×${metrics.verticalFovDeg.roundToInt()}°",
+                                style = MonoMetricSmall,
+                                color = CelestialCyan
+                            )
+                        }
+                    } else if (mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LazyRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = fullscreenPhotoMode == PhotoTouchMode.ALIGN_TRAILS,
+                                        onClick = { fullscreenPhotoMode = PhotoTouchMode.ALIGN_TRAILS },
+                                        label = { Text(strings.photoModeAlign) },
+                                        modifier = Modifier.testTag("expanded_photo_mode_align")
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = fullscreenPhotoMode == PhotoTouchMode.PAINT_HORIZON,
+                                        onClick = { fullscreenPhotoMode = PhotoTouchMode.PAINT_HORIZON },
+                                        label = { Text(strings.photoModeHorizon) },
+                                        modifier = Modifier.testTag("expanded_photo_mode_horizon")
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = fullscreenPhotoMode == PhotoTouchMode.ZOOM_PAN,
+                                        onClick = { fullscreenPhotoMode = PhotoTouchMode.ZOOM_PAN },
+                                        label = { Text(strings.photoModeZoom) },
+                                        modifier = Modifier.testTag("expanded_photo_mode_zoom")
+                                    )
+                                }
+                            }
+                            if (scale > 1.05f || offset != Offset.Zero) {
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Restablecer", style = MonoMetricSmall, color = CelestialCyan)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFF141B2B),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            scale = 1f
+                                            offset = Offset.Zero
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, tint = CelestialCyan, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(strings.resetBtn, style = MonoMetricSmall, color = CelestialCyan)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(1f to "1×", 2f to "2×", 3.5f to "3.5×").forEach { (z, lbl) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (kotlin.math.abs(scale - z) < 0.25f) Color(0xFF3A280A) else Color(0xFF141B2B),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                scale = z
+                                                if (z == 1f) offset = Offset.Zero
+                                            }
+                                    ) {
+                                        Text(
+                                            text = lbl,
+                                            style = MonoMetricSmall,
+                                            color = if (kotlin.math.abs(scale - z) < 0.25f) SolarAmber else Color(0xFFD0D9E8),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF141B2B),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, tint = CelestialCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.resetBtn, style = MonoMetricSmall, color = CelestialCyan)
+                                }
                             }
                         }
                     }
@@ -1102,7 +1419,10 @@ private fun LegendDot(color: Color, label: String) {
 
 private fun fractFloat(v: Float): Float = v - kotlin.math.floor(v)
 
-fun compassShortLabel(azimuthDeg: Double): String {
+fun compassShortLabel(azimuthDeg: Double, strings: AppStrings? = null): String {
+    if (strings != null) {
+        return DomainLocalizer.compassShortLabel(azimuthDeg, strings)
+    }
     val norm = ((azimuthDeg % 360.0) + 360.0) % 360.0
     return when {
         norm < 22.5 || norm >= 337.5 -> "N"

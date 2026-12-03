@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +26,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -32,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.lerp
@@ -45,6 +51,7 @@ import com.example.domain.CameraConfig
 import com.example.domain.OpticsMetrics
 import com.example.domain.PhotoOverlayState
 import com.example.domain.SolarTrailCurve
+import com.example.i18n.LocalAppStrings
 import com.example.service.PhotoExifHelper
 import com.example.ui.theme.CelestialCyan
 import com.example.ui.theme.MonoMetricSmall
@@ -53,6 +60,12 @@ import com.example.ui.theme.TrailEquinoxCopper
 import com.example.ui.theme.TrailSummerGold
 import com.example.ui.theme.TrailWinterCyan
 import kotlin.math.roundToInt
+
+enum class PhotoTouchMode {
+    ALIGN_TRAILS,
+    PAINT_HORIZON,
+    ZOOM_PAN
+}
 
 @Composable
 fun PhotoOverlayCanvas(
@@ -63,13 +76,20 @@ fun PhotoOverlayCanvas(
     config: CameraConfig,
     metrics: OpticsMetrics,
     interactiveDragEnabled: Boolean = true,
+    touchMode: PhotoTouchMode = PhotoTouchMode.ALIGN_TRAILS,
     onTakePhotoClick: () -> Unit,
     onPickPhotoClick: () -> Unit,
     onDragOrientation: (deltaAzDeg: Double, deltaTiltDeg: Double) -> Unit,
+    onHorizonStrokeFinished: (List<Pair<Float, Float>>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
     val meta = photoOverlay.metadata
     val latestOnDrag by rememberUpdatedState(onDragOrientation)
+    val latestOnHorizonStroke by rememberUpdatedState(onHorizonStrokeFinished)
+    var horizonStrokePoints by remember(meta?.uriString, touchMode) {
+        mutableStateOf<List<Pair<Float, Float>>>(emptyList())
+    }
 
     if (meta == null) {
         Box(
@@ -90,13 +110,13 @@ fun PhotoOverlayCanvas(
                     modifier = Modifier.size(34.dp)
                 )
                 Text(
-                    text = "Superposición solar sobre foto real",
+                    text = strings.photoEmptyTitle,
                     style = MaterialTheme.typography.titleSmall,
                     color = Color(0xFFF5EFE6),
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Haz una foto del emplazamiento o elige una de tu galería. Leeremos sus datos EXIF (focal 35 mm, dimensiones y GPS/rumbo si existen) para alinear las trazas solares y el encuadre del estenopo.",
+                    text = strings.photoEmptyDesc,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFAAB7CE),
                     textAlign = TextAlign.Center
@@ -108,7 +128,7 @@ fun PhotoOverlayCanvas(
                     ) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Hacer foto")
+                        Text(strings.photoTakeBtn)
                     }
                     OutlinedButton(
                         onClick = onPickPhotoClick,
@@ -116,7 +136,7 @@ fun PhotoOverlayCanvas(
                     ) {
                         Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Galería")
+                        Text(strings.photoGalleryBtn)
                     }
                 }
             }
@@ -130,30 +150,58 @@ fun PhotoOverlayCanvas(
         focal35mm = photoOverlay.activeFocal35mm
     )
 
+    val gestureModifier = when {
+        !interactiveDragEnabled || touchMode == PhotoTouchMode.ZOOM_PAN -> Modifier
+        touchMode == PhotoTouchMode.PAINT_HORIZON -> Modifier.pointerInput(meta.uriString, fovH, fovV, touchMode) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                val w = size.width.coerceAtLeast(1).toFloat()
+                val h = size.height.coerceAtLeast(1).toFloat()
+                val collected = mutableListOf(
+                    (down.position.x / w).coerceIn(0f, 1f) to (down.position.y / h).coerceIn(0f, 1f)
+                )
+                horizonStrokePoints = collected.toList()
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                    if (change == null || !change.pressed) break
+                    change.consume()
+                    val u = (change.position.x / w).coerceIn(0f, 1f)
+                    val v = (change.position.y / h).coerceIn(0f, 1f)
+                    val prev = collected.lastOrNull()
+                    if (prev == null || kotlin.math.hypot((u - prev.first).toDouble(), (v - prev.second).toDouble()) > 0.008) {
+                        collected.add(u to v)
+                        horizonStrokePoints = collected.toList()
+                    }
+                }
+                if (collected.isNotEmpty()) {
+                    latestOnHorizonStroke(collected.toList())
+                }
+                horizonStrokePoints = emptyList()
+            }
+        }
+        else -> Modifier.pointerInput(meta.uriString, fovH, fovV, touchMode) {
+            detectDragGestures { change, dragAmount ->
+                change.consume()
+                val w = size.width.coerceAtLeast(1).toDouble()
+                val h = size.height.coerceAtLeast(1).toDouble()
+                val deltaAz = -(dragAmount.x / w) * fovH
+                val deltaTilt = (dragAmount.y / h) * fovV
+                latestOnDrag(deltaAz, deltaTilt)
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF05070D))
-            .then(
-                if (interactiveDragEnabled) {
-                    Modifier.pointerInput(meta.uriString, fovH, fovV) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            val w = size.width.coerceAtLeast(1).toDouble()
-                            val h = size.height.coerceAtLeast(1).toDouble()
-                            val deltaAz = -(dragAmount.x / w) * fovH
-                            val deltaTilt = (dragAmount.y / h) * fovV
-                            latestOnDrag(deltaAz, deltaTilt)
-                        }
-                    }
-                } else {
-                    Modifier
-                }
-            )
+            .then(gestureModifier)
     ) {
         AsyncImage(
             model = meta.uriString,
-            contentDescription = "Fotografía del emplazamiento con superposición solar",
+            contentDescription = strings.photoCdOverlay,
             contentScale = ContentScale.FillBounds,
             modifier = Modifier.fillMaxSize()
         )
@@ -167,7 +215,7 @@ fun PhotoOverlayCanvas(
 
             clipRect {
                 // 1. Horizon + obstruction profile guide
-                if (photoOverlay.showHorizonGuide && photoHorizonCurve.size >= 2) {
+                if ((photoOverlay.showHorizonGuide || touchMode == PhotoTouchMode.PAINT_HORIZON) && photoHorizonCurve.size >= 2) {
                     val hPath = Path()
                     photoHorizonCurve.forEachIndexed { idx, (u, v) ->
                         val px = u * w
@@ -176,14 +224,43 @@ fun PhotoOverlayCanvas(
                     }
                     drawPath(
                         path = hPath,
-                        color = Color.Black.copy(alpha = 0.50f * opacity),
-                        style = Stroke(width = 4.5f, pathEffect = dashHorizon)
+                        color = Color.Black.copy(alpha = 0.55f * opacity),
+                        style = Stroke(width = 5f, pathEffect = dashHorizon)
                     )
                     drawPath(
                         path = hPath,
-                        color = Color(0xFFE2E8F0).copy(alpha = 0.85f * opacity),
-                        style = Stroke(width = 2.2f, pathEffect = dashHorizon)
+                        color = (if (touchMode == PhotoTouchMode.PAINT_HORIZON) SolarAmber else Color(0xFFE2E8F0)).copy(alpha = 0.90f * opacity),
+                        style = Stroke(width = 2.6f, pathEffect = dashHorizon)
                     )
+                }
+
+                // 1b. Live user horizon skyline stroke while drawing
+                if (horizonStrokePoints.isNotEmpty()) {
+                    if (horizonStrokePoints.size == 1) {
+                        val (u, v) = horizonStrokePoints.first()
+                        drawCircle(
+                            color = SolarAmber,
+                            radius = 7f,
+                            center = Offset(u * w, v * h)
+                        )
+                    } else {
+                        val strokePath = Path()
+                        horizonStrokePoints.forEachIndexed { idx, (u, v) ->
+                            val px = u * w
+                            val py = v * h
+                            if (idx == 0) strokePath.moveTo(px, py) else strokePath.lineTo(px, py)
+                        }
+                        drawPath(
+                            path = strokePath,
+                            color = Color.Black.copy(alpha = 0.6f),
+                            style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = strokePath,
+                            color = SolarAmber,
+                            style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                    }
                 }
 
                 // 2. Pinhole camera paper FOV outline projected onto the photo
@@ -276,11 +353,15 @@ fun PhotoOverlayCanvas(
         ) {
             Text(
                 text = buildString {
-                    append("${photoOverlay.activeFocal35mm.roundToInt()}mm eq. (${fovH.roundToInt()}°×${fovV.roundToInt()}°)")
+                    append("${photoOverlay.activeFocal35mm.roundToInt()}${strings.mmEqShort} (${fovH.roundToInt()}°×${fovV.roundToInt()}°)")
                     if (pinholeWiderThanPhoto) {
-                        append(" · Estenopo ${metrics.horizontalFovDeg.roundToInt()}°")
+                        append(" · ${strings.readoutPinhole} ${metrics.horizontalFovDeg.roundToInt()}°")
                     }
-                    if (interactiveDragEnabled) append(" · Arrastra para alinear")
+                    if (interactiveDragEnabled && touchMode == PhotoTouchMode.ALIGN_TRAILS) {
+                        append(" · ${strings.photoDragAlignHint}")
+                    } else if (interactiveDragEnabled && touchMode == PhotoTouchMode.PAINT_HORIZON) {
+                        append(" · ${strings.photoHorizonPaintHint}")
+                    }
                 },
                 style = MonoMetricSmall,
                 color = Color(0xFFE7DFD0),

@@ -21,6 +21,11 @@ import com.example.domain.SolarAstronomyEngine
 import com.example.domain.SolarCoverageStats
 import com.example.domain.SolarEphemerisSummary
 import com.example.domain.SolarTrailCurve
+import com.example.i18n.AppLanguage
+import com.example.i18n.DomainLocalizer
+import com.example.i18n.OpticsLocalizer
+import com.example.i18n.pdfStringsFor
+import com.example.i18n.stringsFor
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -28,9 +33,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.tan
 
 data class PdfBlueprintData(
@@ -41,7 +44,8 @@ data class PdfBlueprintData(
     val ephemeris: SolarEphemerisSummary,
     val curves: List<SolarTrailCurve>,
     val coverage: SolarCoverageStats,
-    val horizonProfile: HorizonObstructionProfile = HorizonObstructionProfile.CLEAR
+    val horizonProfile: HorizonObstructionProfile = HorizonObstructionProfile.CLEAR,
+    val language: AppLanguage = AppLanguage.ES
 )
 
 object PdfReportGenerator {
@@ -125,21 +129,26 @@ object PdfReportGenerator {
             textAlign = Paint.Align.RIGHT
         }
 
-        val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
-        canvas.drawText("ESTENOPO SOLAR · FICHA TÉCNICA", 36f, 38f, titlePaint)
+        val lang = AppLanguage.resolve(data.language)
+        val p = pdfStringsFor(lang)
+        val s = stringsFor(lang)
+        val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", lang.toJavaLocale()).format(Date())
+        val camName = DomainLocalizer.containerPresetName(data.config.presetId, data.config.name, lang)
+
+        canvas.drawText(p.headerTitle, 36f, 38f, titlePaint)
         canvas.drawText(
-            "Planificación de Cámara Estenopeica y Solarigrafía · ${data.config.name}",
+            "${p.headerSubtitlePrefix} · $camName",
             36f,
             58f,
             subtitlePaint
         )
         canvas.drawText(
-            "Ubicación: ${data.location.label} (${"%.4f".format(data.location.latitude)}°, ${"%.4f".format(data.location.longitude)}°)",
+            "${p.locationPrefix}: ${data.location.label} (${"%.4f".format(data.location.latitude)}°, ${"%.4f".format(data.location.longitude)}°)",
             36f,
             73f,
             subtitlePaint
         )
-        canvas.drawText("Generado: $dateStr", PAGE_WIDTH - 36f, 38f, monoWhitePaint)
+        canvas.drawText("${p.generatedPrefix}: $dateStr", PAGE_WIDTH - 36f, 38f, monoWhitePaint)
         canvas.drawText(data.ephemeris.hemisphereLabel, PAGE_WIDTH - 36f, 54f, monoWhitePaint)
 
         // Section Paints
@@ -173,18 +182,21 @@ object PdfReportGenerator {
         canvas.drawRoundRect(col2Rect, 8f, 8f, cardFillPaint)
         canvas.drawRoundRect(col2Rect, 8f, 8f, cardStrokePaint)
 
-        canvas.drawText("1. PARÁMETROS ÓPTICOS Y PAPEL", 48f, 126f, sectionTitlePaint)
+        val paperShort = DomainLocalizer.paperShortName(data.config.paperType, lang)
+        val paperDisplay = DomainLocalizer.paperDisplayName(data.config.paperType, lang)
+
+        canvas.drawText(p.sec1Title, 48f, 126f, sectionTitlePaint)
         val opticsRows = listOf(
-            "Geometría" to data.config.geometry.label,
-            "Distancia focal real" to "${"%.1f".format(data.metrics.focalLengthMm)} mm",
-            "Focal óptima sugerida" to "${"%.1f".format(data.metrics.optimalFocalLengthMm)} mm",
-            "Estenopo configurado" to "${"%.2f".format(data.config.pinholeDiameterMm)} mm (f/${data.metrics.fStop.roundToInt()})",
-            "Óptimo Rayleigh" to "${"%.2f".format(data.metrics.rayleighPinholeMm)} mm (f/${data.metrics.optimalFStop.roundToInt()})",
-            "Herramienta sugerida" to data.metrics.needleRecommendation,
-            "Papel óptimo (corte)" to "${data.metrics.optimalPaperWidthMm.roundToInt()} × ${data.metrics.optimalPaperHeightMm.roundToInt()} mm",
-            "Formato comercial" to data.metrics.nearestStandardPaper,
-            "Campo de visión (FOV)" to "${data.metrics.horizontalFovDeg.roundToInt()}° H × ${data.metrics.verticalFovDeg.roundToInt()}° V",
-            "Iluminación bordes" to "${data.metrics.edgeIlluminationPercent.roundToInt()}% (cos⁴θ) · ${data.config.paperType.shortName}"
+            p.rowGeometry to DomainLocalizer.geometryLabel(data.config.geometry, lang),
+            p.rowRealFocal to "${"%.1f".format(data.metrics.focalLengthMm)} mm",
+            p.rowOptimalFocal to "${"%.1f".format(data.metrics.optimalFocalLengthMm)} mm",
+            p.rowPinhole to "${"%.2f".format(data.config.pinholeDiameterMm)} mm (f/${data.metrics.fStop.roundToInt()})",
+            p.rowRayleigh to "${"%.2f".format(data.metrics.rayleighPinholeMm)} mm (f/${data.metrics.optimalFStop.roundToInt()})",
+            p.rowTool to data.metrics.needleRecommendation,
+            p.rowOptimalCut to "${data.metrics.optimalPaperWidthMm.roundToInt()} × ${data.metrics.optimalPaperHeightMm.roundToInt()} mm",
+            p.rowCommercial to data.metrics.nearestStandardPaper,
+            p.rowFov to "${data.metrics.horizontalFovDeg.roundToInt()}° H × ${data.metrics.verticalFovDeg.roundToInt()}° V",
+            p.rowEdgeLight to "${data.metrics.edgeIlluminationPercent.roundToInt()}% (cos⁴θ) · $paperShort"
         )
         var y = 144f
         for ((k, v) in opticsRows) {
@@ -195,18 +207,18 @@ object PdfReportGenerator {
             y += 17f
         }
 
-        canvas.drawText("2. ASTRONOMÍA Y EXPOSICIÓN", 317f, 126f, sectionTitlePaint)
+        canvas.drawText(p.sec2Title, 317f, 126f, sectionTitlePaint)
         val astroRows = listOf(
-            "Ventana elegida" to data.window.type.shortLabel,
-            "Fechas (${data.window.year})" to "${SolarAstronomyEngine.formatDayOfYear(data.window.startDayOfYear)} – ${SolarAstronomyEngine.formatDayOfYear(data.window.endDayOfYear)}",
-            "Duración total" to "${data.window.durationDays} días",
-            "Acimut configurado" to "${data.config.azimuthDeg.roundToInt()}° (Rec: ${data.ephemeris.recommendedAzimuthDeg.roundToInt()}°)",
-            "Inclinación vertical" to "${data.config.tiltDeg.roundToInt()}° (Rec: ${data.ephemeris.recommendedTiltDeg.roundToInt()}°)",
-            "Alt. Solst. Verano" to "${"%.1f".format(data.ephemeris.summerMaxAltDeg)}° (${"%.1f".format(data.ephemeris.summerDaylightHours)}h luz)",
-            "Alt. Equinoccios" to "${"%.1f".format(data.ephemeris.equinoxMaxAltDeg)}°",
-            "Alt. Solst. Invierno" to "${"%.1f".format(data.ephemeris.winterMaxAltDeg)}° (${"%.1f".format(data.ephemeris.winterDaylightHours)}h luz)",
-            "Diurna Sol (Recip.)" to PinholeOpticsEngine.formatDurationSpanish(data.metrics.sunny16ReciprocitySeconds),
-            "Diurna Nublado" to PinholeOpticsEngine.formatDurationSpanish(data.metrics.overcastReciprocitySeconds)
+            p.rowWindow to DomainLocalizer.windowShortLabel(data.window.type, lang),
+            "${p.rowDatesPrefix} (${data.window.year})" to "${DomainLocalizer.formatDayOfYear(data.window.startDayOfYear, lang)} – ${DomainLocalizer.formatDayOfYear(data.window.endDayOfYear, lang)}",
+            p.rowDuration to "${data.window.durationDays} ${s.daysUnit}",
+            p.rowAzimuth to "${data.config.azimuthDeg.roundToInt()}° (${p.rowRecShort}: ${data.ephemeris.recommendedAzimuthDeg.roundToInt()}°)",
+            p.rowTilt to "${data.config.tiltDeg.roundToInt()}° (${p.rowRecShort}: ${data.ephemeris.recommendedTiltDeg.roundToInt()}°)",
+            p.rowSummerAlt to "${"%.1f".format(data.ephemeris.summerMaxAltDeg)}° (${"%.1f".format(data.ephemeris.summerDaylightHours)}${p.lightHoursSuffix})",
+            p.rowEquinoxAlt to "${"%.1f".format(data.ephemeris.equinoxMaxAltDeg)}°",
+            p.rowWinterAlt to "${"%.1f".format(data.ephemeris.winterMaxAltDeg)}° (${"%.1f".format(data.ephemeris.winterDaylightHours)}${p.lightHoursSuffix})",
+            p.rowDaylightSun to OpticsLocalizer.formatDuration(data.metrics.sunny16ReciprocitySeconds, lang),
+            p.rowDaylightOvercast to OpticsLocalizer.formatDuration(data.metrics.overcastReciprocitySeconds, lang)
         )
         y = 144f
         for ((k, v) in astroRows) {
@@ -218,7 +230,7 @@ object PdfReportGenerator {
         }
 
         // --- SECTION 3: SIMULATED SUN-TRAIL PREVIEW ON PAPER ---
-        canvas.drawText("3. SIMULACIÓN DE TRAZAS SOLARES SOBRE EL PAPEL", 36f, 342f, sectionTitlePaint)
+        canvas.drawText(p.sec3Title, 36f, 342f, sectionTitlePaint)
         val simRect = RectF(36f, 352f, 559f, 590f)
         drawSolarSimulationPlot(canvas, simRect, data)
 
@@ -229,7 +241,7 @@ object PdfReportGenerator {
             typeface = Typeface.SANS_SERIF
         }
         canvas.drawText(
-            "Encuadre estimado (${data.coverage.percentInsideFrame}%): ${data.coverage.framingMessage}",
+            "${p.framingPrefix} (${data.coverage.percentInsideFrame}%): ${data.coverage.framingMessage}",
             36f,
             606f,
             notePaint
@@ -240,24 +252,24 @@ object PdfReportGenerator {
         canvas.drawRoundRect(guideRect, 8f, 8f, cardFillPaint)
         canvas.drawRoundRect(guideRect, 8f, 8f, cardStrokePaint)
 
-        canvas.drawText("4. GUÍA DE CORTE DE PAPEL Y ESCALA DE VERIFICACIÓN 1:1", 48f, 642f, sectionTitlePaint)
+        canvas.drawText(p.sec4Title, 48f, 642f, sectionTitlePaint)
 
         val cutW = data.metrics.optimalPaperWidthMm.roundToInt()
         val cutH = data.metrics.optimalPaperHeightMm.roundToInt()
         canvas.drawText(
-            "• Cortar papel fotográfico (${data.config.paperType.displayName}) a exactamente $cutW mm × $cutH mm (${"%.1f".format(cutW / 10.0)} × ${"%.1f".format(cutH / 10.0)} cm).",
+            p.guideCutBullet(paperDisplay, cutW, cutH, "%.1f".format(cutW / 10.0), "%.1f".format(cutH / 10.0)),
             48f,
             662f,
             notePaint
         )
         val mountTip = if (data.config.geometry == ContainerGeometry.CYLINDER) {
-            "• Envolvente cilíndrico de ${data.config.paperArcDegrees.roundToInt()}° dentro de diámetro ${data.config.diameterOrDepthMm.roundToInt()} mm (dejar espacio libre alrededor del estenopo)."
+            p.guideMountCylBullet(data.config.paperArcDegrees.roundToInt(), data.config.diameterOrDepthMm.roundToInt())
         } else {
-            "• Montar plano en el fondo de la caja a ${data.metrics.focalLengthMm.roundToInt()} mm del estenopo (óptimo gran angular: ${data.metrics.optimalFocalLengthMm.roundToInt()} mm)."
+            p.guideMountBoxBullet(data.metrics.focalLengthMm.roundToInt(), data.metrics.optimalFocalLengthMm.roundToInt())
         }
         canvas.drawText(mountTip, 48f, 678f, notePaint)
         canvas.drawText(
-            "• Perforar lámina de latón/aluminio a ${"%.2f".format(data.metrics.rayleighPinholeMm)} mm (${data.metrics.needleRecommendation}), lijar rebabas y ennegrecer interior.",
+            p.guideDrillBullet("%.2f".format(data.metrics.rayleighPinholeMm), data.metrics.needleRecommendation),
             48f,
             694f,
             notePaint
@@ -290,11 +302,11 @@ object PdfReportGenerator {
             }
             canvas.drawLine(x, rulerTop, x, rulerTop + tickH, rulerPaint)
             if (mm % 10 == 0) {
-                canvas.drawText("${mm}", x, rulerTop + 23f, tickLabelPaint)
+                canvas.drawText("$mm", x, rulerTop + 23f, tickLabelPaint)
             }
         }
         canvas.drawText(
-            "Regla de verificación 1:1 (50 mm = 5 cm) · Imprimir al 100% sin escalar",
+            p.ruler1Label,
             rulerLeft,
             rulerTop + 42f,
             labelPaint
@@ -341,7 +353,7 @@ object PdfReportGenerator {
             textAlign = Paint.Align.CENTER
         }
         canvas.drawText(
-            "Estenopo Solar · Calculadora Astronómica y Simulador de Cámaras Estenopeicas",
+            p.footerText,
             PAGE_WIDTH / 2f,
             822f,
             footerPaint
@@ -432,8 +444,9 @@ object PdfReportGenerator {
             textSize = 8.5f
             typeface = Typeface.MONOSPACE
         }
+        val p = pdfStringsFor(data.language)
         canvas.drawText(
-            "Papel ${data.metrics.optimalPaperWidthMm.roundToInt()}×${data.metrics.optimalPaperHeightMm.roundToInt()} mm · Az ${data.config.azimuthDeg.roundToInt()}° · Incl ${data.config.tiltDeg.roundToInt()}° · FOV ${data.metrics.horizontalFovDeg.roundToInt()}°×${data.metrics.verticalFovDeg.roundToInt()}°",
+            "${p.plotPaperPrefix} ${data.metrics.optimalPaperWidthMm.roundToInt()}×${data.metrics.optimalPaperHeightMm.roundToInt()} mm · ${p.plotAzShort} ${data.config.azimuthDeg.roundToInt()}° · ${p.plotTiltShort} ${data.config.tiltDeg.roundToInt()}° · ${p.plotFovShort} ${data.metrics.horizontalFovDeg.roundToInt()}°×${data.metrics.verticalFovDeg.roundToInt()}°",
             rect.left + 8f,
             rect.top + 13f,
             overlayText
@@ -472,9 +485,14 @@ object PdfReportGenerator {
             textSize = 9.5f
             typeface = Typeface.SANS_SERIF
         }
-        canvas.drawText("PLANTILLA DE CORTE 1:1 Y CUÑA DE INCLINACIÓN", 36f, 30f, titlePaint)
+        val lang = AppLanguage.resolve(data.language)
+        val p = pdfStringsFor(lang)
+        val camName = DomainLocalizer.containerPresetName(data.config.presetId, data.config.name, lang)
+        val paperShort = DomainLocalizer.paperShortName(data.config.paperType, lang)
+
+        canvas.drawText(p.page2Title, 36f, 30f, titlePaint)
         canvas.drawText(
-            "Imprimir al 100% (Sin ajustar a página) · ${data.config.name} · ${data.config.paperType.shortName}",
+            "${p.page2SubtitlePrefix} · $camName · $paperShort",
             36f,
             49f,
             subtitlePaint
@@ -505,13 +523,13 @@ object PdfReportGenerator {
         val scaleFactor = if (fitsTrueScale) 1.0f else minOf(maxPrintWmm / paperWmm, maxPrintHmm / paperHmm)
 
         val scaleLabel = if (fitsTrueScale) {
-            "ESCALA REAL 1:1 (${paperWmm.roundToInt()} × ${paperHmm.roundToInt()} mm)"
+            p.scaleTrueLabel(paperWmm.roundToInt(), paperHmm.roundToInt())
         } else {
-            "ESCALA ${(scaleFactor * 100).roundToInt()}% (Tamaño real ${paperWmm.roundToInt()} × ${paperHmm.roundToInt()} mm excede A4)"
+            p.scaleReducedLabel((scaleFactor * 100).roundToInt(), paperWmm.roundToInt(), paperHmm.roundToInt())
         }
-        canvas.drawText("A. PLANTILLA DE PAPEL FOTOGRÁFICO · $scaleLabel", 36f, 92f, sectionPaint)
+        canvas.drawText("${p.page2SecATitlePrefix} · $scaleLabel", 36f, 92f, sectionPaint)
         canvas.drawText(
-            "Recorta por la línea discontinua. La cruz central marca el eje opuesto al estenopo (Ø óptimo ${"%.2f".format(data.metrics.rayleighPinholeMm)} mm).",
+            p.page2CutNote("%.2f".format(data.metrics.rayleighPinholeMm)),
             36f,
             106f,
             notePaint
@@ -571,10 +589,10 @@ object PdfReportGenerator {
             strokeWidth = 1f
         })
         val absTilt = abs(data.config.tiltDeg).coerceIn(5.0, 55.0)
-        val tiltSignLabel = if (data.config.tiltDeg >= 0) "+${data.config.tiltDeg.roundToInt()}° (hacia el cielo)" else "${data.config.tiltDeg.roundToInt()}°"
-        canvas.drawText("B. CUÑA PLEGABLE DE INCLINACIÓN 1:1 · ÁNGULO $tiltSignLabel", 36f, wedgeSectionTop + 4f, sectionPaint)
+        val tiltSignLabel = if (data.config.tiltDeg >= 0) "+${data.config.tiltDeg.roundToInt()}° (${p.towardSkyNote})" else "${data.config.tiltDeg.roundToInt()}°"
+        canvas.drawText("${p.page2SecBTitlePrefix} $tiltSignLabel", 36f, wedgeSectionTop + 4f, sectionPaint)
         canvas.drawText(
-            "Transfiere este triángulo a cartón rígido o aluminio, recorta y apóyalo bajo la lata/caja para fijar la inclinación exacta.",
+            p.page2WedgeNote,
             36f,
             wedgeSectionTop + 18f,
             notePaint
@@ -607,7 +625,7 @@ object PdfReportGenerator {
         val tabRect = RectF(wedgeRight, wedgeTopY, wedgeRight + tabWidthPt, wedgeBottom)
         canvas.drawRect(tabRect, Paint().apply { color = Color.rgb(245, 247, 250) })
         canvas.drawRect(tabRect, cutStroke)
-        canvas.drawText("PESTAÑA", wedgeRight + 4f, (wedgeTopY + wedgeBottom) / 2f, notePaint)
+        canvas.drawText(p.tabLabel, wedgeRight + 4f, (wedgeTopY + wedgeBottom) / 2f, notePaint)
 
         // Angle arc at left vertex
         val arcR = 38f
@@ -624,14 +642,14 @@ object PdfReportGenerator {
             monoBoldPaint
         )
         canvas.drawText(
-            "Base: ${baseMm.roundToInt()} mm · Alzada: ${heightMm.roundToInt()} mm",
+            p.baseHeightLabel(baseMm.roundToInt(), heightMm.roundToInt()),
             wedgeLeft,
             wedgeBottom + 16f,
             monoBoldPaint
         )
         val midHypX = (wedgeLeft + wedgeRight) / 2f - 28f
         val midHypY = (wedgeBottom + wedgeTopY) / 2f - 8f
-        canvas.drawText("APOYAR CÁMARA AQUÍ", midHypX, midHypY, notePaint)
+        canvas.drawText(p.restCameraHere, midHypX, midHypY, notePaint)
 
         // --- SECTION C: 100 mm VERIFICATION RULER ---
         val rulerLeft = 36f
@@ -658,9 +676,9 @@ object PdfReportGenerator {
             }
             canvas.drawLine(x, rulerTop, x, rulerTop + tickH, rulerPaint)
             if (mm % 20 == 0) {
-                canvas.drawText("${mm}", x, rulerTop + 20f, tickPaint)
+                canvas.drawText("$mm", x, rulerTop + 20f, tickPaint)
             }
         }
-        canvas.drawText("Control de escala 1:1 (100 mm = 10 cm)", rulerLeft, rulerTop + 34f, notePaint)
+        canvas.drawText(p.ruler2Label, rulerLeft, rulerTop + 34f, notePaint)
     }
 }

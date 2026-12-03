@@ -1,15 +1,20 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,12 +34,17 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalDrink
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -56,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,9 +77,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
 import com.example.data.DeployedCameraEntity
 import com.example.data.SavedCameraEntity
 import com.example.domain.CameraConfig
@@ -79,6 +94,11 @@ import com.example.domain.PinholeOpticsEngine
 import com.example.domain.SheetPackingResult
 import com.example.domain.StandardContainerPresets
 import com.example.domain.StandardDarkroomSheet
+import com.example.i18n.DomainLocalizer
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.LocalAppStrings
+import com.example.i18n.OpticsLocalizer
+import com.example.ui.components.EditFieldDeploymentDialog
 import com.example.ui.components.OpticalDiagramCanvas
 import com.example.ui.components.RegisterFieldDeploymentDialog
 import com.example.ui.components.compassShortLabel
@@ -89,7 +109,6 @@ import com.example.ui.theme.SolarAmber
 import com.example.viewmodel.EstenopoUiState
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -97,6 +116,7 @@ fun CameraSetupScreen(
     state: EstenopoUiState,
     savedCameras: List<SavedCameraEntity>,
     deployedCameras: List<DeployedCameraEntity>,
+    openFieldTabNonce: Int = 0,
     onSelectPreset: (ContainerPreset) -> Unit,
     onUpdateConfig: ((CameraConfig) -> CameraConfig) -> Unit,
     onApplyCylinderPaperCut: (widthMm: Double, heightMm: Double, label: String) -> Unit,
@@ -105,511 +125,719 @@ fun CameraSetupScreen(
     onSaveCameraProfile: (String) -> Unit,
     onLoadSavedCamera: (SavedCameraEntity) -> Unit,
     onDeleteSavedCamera: (Int) -> Unit,
-    onRegisterDeployment: (spotName: String, durationDays: Int, scheduleReminder: Boolean, notes: String) -> Unit,
+    onCreateTempPhotoUri: () -> Uri,
+    onRegisterDeployment: (spotName: String, durationDays: Int, scheduleReminder: Boolean, notes: String, spotPhotoUri: String) -> Unit,
+    onUpdateDeploymentDetails: (id: Int, notes: String, spotPhotoUri: String) -> Unit,
     onLoadDeployment: (DeployedCameraEntity) -> Unit,
     onSetDeploymentCollected: (Int, Boolean) -> Unit,
     onDeleteDeployment: (Int) -> Unit,
+    onViewDeploymentOnMap: (DeployedCameraEntity) -> Unit,
+    onExportBackupToUri: (Uri) -> Unit,
+    onImportBackupFromUri: (Uri) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Diseño óptico, 1 = En campo
+    val context = LocalContext.current
+    val activeLang = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
+    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var saveNameInput by remember { mutableStateOf(state.cameraConfig.name) }
     var showRegisterFieldDialog by remember { mutableStateOf(false) }
+    var editingDeployment by remember { mutableStateOf<DeployedCameraEntity?>(null) }
+    var previewPhotoUri by remember { mutableStateOf<String?>(null) }
     val activeFieldCount = remember(deployedCameras) { deployedCameras.count { !it.isCollected } }
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
+    LaunchedEffect(openFieldTabNonce) {
+        if (openFieldTabNonce > 0) {
+            selectedSubTab = 1
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            onExportBackupToUri(uri)
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportBackupFromUri(uri)
+        }
+    }
+
+    @Composable
+    fun SubTabRow() {
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = selectedSubTab == 0,
+                onClick = { selectedSubTab = 0 },
+                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                modifier = Modifier.testTag("cam_subtab_design")
+            ) {
+                Text(strings.camTabDesign)
+            }
+            SegmentedButton(
+                selected = selectedSubTab == 1,
+                onClick = { selectedSubTab = 1 },
+                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                modifier = Modifier.testTag("cam_subtab_field")
+            ) {
+                Text("${strings.camTabFieldPrefix} ($activeFieldCount)")
+            }
+        }
+    }
+
+    @Composable
+    fun ContainerAndMeasuresSection() {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(strings.camContainerTitle, style = MaterialTheme.typography.titleMedium)
+            TextButton(
+                onClick = {
+                    saveNameInput = state.cameraConfig.name
+                    showSaveDialog = true
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.testTag("cam_save_profile_btn")
+            ) {
+                Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(strings.camSaveProfileBtn)
+            }
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(end = 6.dp)
+        ) {
+            items(StandardContainerPresets.all, key = { it.id }) { preset ->
+                PresetContainerCard(
+                    preset = preset,
+                    selected = state.cameraConfig.presetId == preset.id,
+                    onClick = { onSelectPreset(preset) }
+                )
+            }
+        }
+
+        // Compact Live Optical Diagram
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 760.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF070A12))
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                .padding(10.dp)
         ) {
-            // Top mode pill: Diseño óptico | En campo (N)
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = selectedSubTab == 0,
-                    onClick = { selectedSubTab = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    modifier = Modifier.testTag("cam_subtab_design")
-                ) {
-                    Text("Diseño óptico")
-                }
-                SegmentedButton(
-                    selected = selectedSubTab == 1,
-                    onClick = { selectedSubTab = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    modifier = Modifier.testTag("cam_subtab_field")
-                ) {
-                    Text("En campo ($activeFieldCount)")
-                }
-            }
-
-            if (selectedSubTab == 0) {
-                // 1. Common Container Presets
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Contenedor", style = MaterialTheme.typography.titleMedium)
-                TextButton(
-                    onClick = {
-                        saveNameInput = state.cameraConfig.name
-                        showSaveDialog = true
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("cam_save_profile_btn")
-                ) {
-                    Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Guardar perfil")
-                }
+                Text(
+                    "${strings.camOpticCutPrefix} · ${DomainLocalizer.geometryLabel(state.cameraConfig.geometry, activeLang).uppercase()}",
+                    style = MonoMetricSmall,
+                    color = Color(0xFFE7DFD0)
+                )
+                Text(
+                    "f=${state.metrics.focalLengthMm.roundToInt()} mm · f/${state.metrics.fStop.roundToInt()}",
+                    style = MonoMetricSmall,
+                    color = CelestialCyan
+                )
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            OpticalDiagramCanvas(
+                config = state.cameraConfig,
+                metrics = state.metrics,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(155.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+        }
 
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(end = 6.dp)
+        // Dimensions & Pinhole Card
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(StandardContainerPresets.all, key = { it.id }) { preset ->
-                    PresetContainerCard(
-                        preset = preset,
-                        selected = state.cameraConfig.presetId == preset.id,
-                        onClick = { onSelectPreset(preset) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(strings.camMeasuresTitle, style = MaterialTheme.typography.titleMedium)
+                }
+
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = state.cameraConfig.geometry == ContainerGeometry.CYLINDER,
+                        onClick = {
+                            onUpdateConfig { it.copy(presetId = "custom", geometry = ContainerGeometry.CYLINDER) }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        modifier = Modifier.testTag("cam_geom_cylinder")
+                    ) { Text(strings.camGeomCylinderBtn, maxLines = 1) }
+                    SegmentedButton(
+                        selected = state.cameraConfig.geometry == ContainerGeometry.FLAT_BOX,
+                        onClick = {
+                            onUpdateConfig {
+                                it.copy(
+                                    presetId = "custom",
+                                    geometry = ContainerGeometry.FLAT_BOX,
+                                    widthMm = if (it.widthMm < 80.0) 127.0 else it.widthMm
+                                )
+                            }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        modifier = Modifier.testTag("cam_geom_box")
+                    ) { Text(strings.camGeomBoxBtn, maxLines = 1) }
+                }
+
+                if (state.cameraConfig.geometry == ContainerGeometry.CYLINDER) {
+                    LabeledMetricSlider(
+                        label = strings.camSliderCanDiam,
+                        valueText = "${state.cameraConfig.diameterOrDepthMm.roundToInt()} mm",
+                        value = state.cameraConfig.diameterOrDepthMm.toFloat(),
+                        range = 35f..160f,
+                        testTag = "slider_can_diameter",
+                        onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", diameterOrDepthMm = v.toDouble()) } }
+                    )
+                    LabeledMetricSlider(
+                        label = strings.camSliderCanHeight,
+                        valueText = "${state.cameraConfig.heightMm.roundToInt()} mm",
+                        value = state.cameraConfig.heightMm.toFloat(),
+                        range = 50f..280f,
+                        testTag = "slider_can_height",
+                        onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", heightMm = v.toDouble()) } }
+                    )
+                    val maxCanPaperHeight = (state.cameraConfig.heightMm - if (state.cameraConfig.heightMm > 60.0) 10.0 else 4.0)
+                        .coerceAtLeast(25.0)
+                    LabeledMetricSlider(
+                        label = strings.camSliderPaperArc,
+                        valueText = "${state.cameraConfig.paperArcDegrees.roundToInt()}° (${state.metrics.optimalPaperWidthMm.roundToInt()} mm)",
+                        value = state.cameraConfig.paperArcDegrees.toFloat(),
+                        range = 140f..315f,
+                        testTag = "slider_paper_arc",
+                        onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", paperArcDegrees = v.toDouble()) } }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${strings.camPaperHeightMaxPrefix}: ${maxCanPaperHeight.roundToInt()} mm)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${state.metrics.optimalPaperHeightMm.roundToInt()} mm",
+                                style = MonoMetricMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (state.cameraConfig.cylinderPaperHeightMm != null) {
+                                TextButton(
+                                    onClick = { onUpdateConfig { it.copy(cylinderPaperHeightMm = null) } },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text(strings.camMaxBtn, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                    Slider(
+                        value = state.metrics.optimalPaperHeightMm.toFloat().coerceIn(30f, maxCanPaperHeight.toFloat()),
+                        onValueChange = { h ->
+                            onUpdateConfig { it.copy(cylinderPaperHeightMm = h.roundToInt().toDouble()) }
+                        },
+                        valueRange = 30f..maxCanPaperHeight.toFloat().coerceAtLeast(35f),
+                        modifier = Modifier.testTag("slider_cylinder_paper_height")
+                    )
+                } else {
+                    LabeledMetricSlider(
+                        label = strings.camSliderBoxDepth,
+                        valueText = "${state.cameraConfig.diameterOrDepthMm.roundToInt()} mm",
+                        value = state.cameraConfig.diameterOrDepthMm.toFloat(),
+                        range = 20f..250f,
+                        testTag = "slider_box_depth",
+                        onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", diameterOrDepthMm = v.toDouble()) } }
+                    )
+                    LabeledMetricSlider(
+                        label = strings.camSliderBoxWidth,
+                        valueText = "${state.cameraConfig.widthMm.roundToInt()} mm",
+                        value = state.cameraConfig.widthMm.toFloat(),
+                        range = 36f..254f,
+                        testTag = "slider_box_width",
+                        onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", widthMm = v.toDouble()) } }
+                    )
+                    LabeledMetricSlider(
+                        label = strings.camSliderBoxHeight,
+                        valueText = "${state.cameraConfig.heightMm.roundToInt()} mm",
+                        value = state.cameraConfig.heightMm.toFloat(),
+                        range = 24f..203f,
+                        testTag = "slider_box_height",
+                        onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", heightMm = v.toDouble()) } }
+                    )
+                    LabeledMetricSlider(
+                        label = strings.camSliderBoxTargetFov,
+                        valueText = "${state.cameraConfig.targetBoxFovDeg.roundToInt()}°",
+                        value = state.cameraConfig.targetBoxFovDeg.toFloat(),
+                        range = 55f..120f,
+                        testTag = "slider_box_target_fov",
+                        onValueChange = { v -> onUpdateConfig { it.copy(targetBoxFovDeg = v.toDouble()) } }
+                    )
+                    OutlinedButton(
+                        onClick = onApplyOptimalBoxFocal,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("btn_apply_optimal_box_focal")
+                    ) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("${strings.camApplyOptimalFocalPrefix} (${state.metrics.optimalFocalLengthMm.roundToInt()} mm)")
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+
+                LabeledMetricSlider(
+                    label = strings.camSliderPinholeDiam,
+                    valueText = "${"%.2f".format(state.cameraConfig.pinholeDiameterMm)} mm (f/${state.metrics.fStop.roundToInt()})",
+                    value = state.cameraConfig.pinholeDiameterMm.toFloat(),
+                    range = 0.15f..1.10f,
+                    testTag = "slider_pinhole_diameter",
+                    onValueChange = { v ->
+                        onUpdateConfig { it.copy(pinholeDiameterMm = (v * 100).roundToInt() / 100.0) }
+                    }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "${strings.camRayleighOptimalPrefix}: ${"%.2f".format(state.metrics.rayleighPinholeMm)} mm",
+                            style = MonoMetricSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            state.metrics.needleRecommendation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    AssistChip(
+                        onClick = onApplyRayleighOptimal,
+                        label = { Text(strings.camApplyOptimalChip) },
+                        leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("btn_apply_rayleigh")
                     )
                 }
             }
+        }
+    }
 
-            // 2. Compact Live Optical Diagram
+    @Composable
+    fun PaperAndBlueprintSection() {
+        // Photographic Paper Selector
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF070A12))
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                    .padding(10.dp)
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "CORTE ÓPTICO · ${state.cameraConfig.geometry.label.uppercase()}",
-                        style = MonoMetricSmall,
-                        color = Color(0xFFE7DFD0)
-                    )
-                    Text(
-                        "f=${state.metrics.focalLengthMm.roundToInt()} mm · f/${state.metrics.fStop.roundToInt()}",
-                        style = MonoMetricSmall,
-                        color = CelestialCyan
-                    )
+                    Text(strings.camPaperSectionTitle, style = MaterialTheme.typography.titleMedium)
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = DomainLocalizer.paperSurfaceFinish(state.cameraConfig.paperType, activeLang),
+                            style = MonoMetricSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                OpticalDiagramCanvas(
-                    config = state.cameraConfig,
-                    metrics = state.metrics,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(155.dp)
-                        .clip(RoundedCornerShape(10.dp))
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(PaperType.entries) { paper ->
+                        FilterChip(
+                            selected = state.cameraConfig.paperType == paper,
+                            onClick = { onUpdateConfig { it.copy(paperType = paper) } },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(paper.visualProfile.skyMidColor)
+                                        .border(1.dp, paper.visualProfile.trailGlowColor, CircleShape)
+                                )
+                            },
+                            label = { Text(DomainLocalizer.paperDisplayName(paper, activeLang)) },
+                            modifier = Modifier.testTag("paper_chip_${paper.name}")
+                        )
+                    }
+                }
+
+                Text(
+                    text = "${strings.camIsoEqPrefix} ${state.cameraConfig.paperType.isoEquivalent.roundToInt()} · ${DomainLocalizer.paperSolargraphyNote(state.cameraConfig.paperType, activeLang)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
 
-            // 3. Dimensions & Pinhole Card
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        // Optimal Paper & Box Focal Blueprint Summary
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Medidas y estenopo", style = MaterialTheme.typography.titleMedium)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Straighten, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(strings.camBlueprintTitle, style = MaterialTheme.typography.titleMedium)
+                }
+                BlueprintSpecRow(
+                    strings.camSpecActiveCut,
+                    "${state.metrics.optimalPaperWidthMm.roundToInt()} × ${state.metrics.optimalPaperHeightMm.roundToInt()} mm (${"%.1f".format(state.metrics.optimalPaperWidthMm / 10.0)}×${"%.1f".format(state.metrics.optimalPaperHeightMm / 10.0)} cm)"
+                )
+                BlueprintSpecRow(strings.camSpecCommercialFormat, state.metrics.nearestStandardPaper)
+                BlueprintSpecRow(strings.camSpecOptimalFocal, "${state.metrics.optimalFocalLengthMm.roundToInt()} mm")
+                BlueprintSpecRow(strings.camSpecLightCircleFov, "Ø ${state.metrics.circleOfIlluminationMm.roundToInt()} mm · ${state.metrics.horizontalFovDeg.roundToInt()}°×${state.metrics.verticalFovDeg.roundToInt()}°")
+                BlueprintSpecRow(
+                    if (state.cameraConfig.geometry == ContainerGeometry.FLAT_BOX) strings.camSpecLightFalloffFlat else strings.camSpecLightFalloffCyl,
+                    "${state.metrics.edgeIlluminationPercent.roundToInt()}% ${strings.camSpecEdgesSuffix}"
+                )
+                BlueprintSpecRow(strings.camSpecPinholeBlur, "${"%.2f".format(state.metrics.blurCircleMm)} mm (${strings.camSpecBlurSuffix})")
 
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = state.cameraConfig.geometry == ContainerGeometry.CYLINDER,
-                            onClick = {
-                                onUpdateConfig { it.copy(presetId = "custom", geometry = ContainerGeometry.CYLINDER) }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(0, 2),
-                            modifier = Modifier.testTag("cam_geom_cylinder")
-                        ) { Text("Cilíndrica (Lata)") }
-                        SegmentedButton(
-                            selected = state.cameraConfig.geometry == ContainerGeometry.FLAT_BOX,
-                            onClick = {
-                                onUpdateConfig {
-                                    it.copy(
-                                        presetId = "custom",
-                                        geometry = ContainerGeometry.FLAT_BOX,
-                                        widthMm = if (it.widthMm < 80.0) 127.0 else it.widthMm
-                                    )
-                                }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(1, 2),
-                            modifier = Modifier.testTag("cam_geom_box")
-                        ) { Text("Caja plana") }
-                    }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-                    if (state.cameraConfig.geometry == ContainerGeometry.CYLINDER) {
-                        LabeledMetricSlider(
-                            label = "Diámetro interno (Focal f)",
-                            valueText = "${state.cameraConfig.diameterOrDepthMm.roundToInt()} mm",
-                            value = state.cameraConfig.diameterOrDepthMm.toFloat(),
-                            range = 35f..160f,
-                            testTag = "slider_can_diameter",
-                            onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", diameterOrDepthMm = v.toDouble()) } }
-                        )
-                        LabeledMetricSlider(
-                            label = "Altura del contenedor",
-                            valueText = "${state.cameraConfig.heightMm.roundToInt()} mm",
-                            value = state.cameraConfig.heightMm.toFloat(),
-                            range = 50f..280f,
-                            testTag = "slider_can_height",
-                            onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", heightMm = v.toDouble()) } }
-                        )
-                        val maxCanPaperHeight = (state.cameraConfig.heightMm - if (state.cameraConfig.heightMm > 60.0) 10.0 else 4.0)
-                            .coerceAtLeast(25.0)
-                        LabeledMetricSlider(
-                            label = "Arco / Ancho del papel",
-                            valueText = "${state.cameraConfig.paperArcDegrees.roundToInt()}° (${state.metrics.optimalPaperWidthMm.roundToInt()} mm)",
-                            value = state.cameraConfig.paperArcDegrees.toFloat(),
-                            range = 140f..315f,
-                            testTag = "slider_paper_arc",
-                            onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", paperArcDegrees = v.toDouble()) } }
-                        )
+                PaperSheetPackingSection(
+                    config = state.cameraConfig,
+                    activeWidthMm = state.metrics.optimalPaperWidthMm,
+                    activeHeightMm = state.metrics.optimalPaperHeightMm,
+                    onSelectTargetSheet = { sheet ->
+                        onUpdateConfig { it.copy(targetSheet = sheet) }
+                    },
+                    onApplyCylinderCut = onApplyCylinderPaperCut
+                )
+
+                state.metrics.opticalWarning?.let { warning ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                "Alto del papel (máx. ${maxCanPaperHeight.roundToInt()} mm)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Saved Profiles in Local DB
+        if (savedCameras.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${strings.camSavedProfilesTitle} (${savedCameras.size})", style = MaterialTheme.typography.titleMedium)
+                savedCameras.forEach { saved ->
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onLoadSavedCamera(saved) }
+                            .testTag("saved_cam_${saved.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(saved.name, style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    "${state.metrics.optimalPaperHeightMm.roundToInt()} mm",
-                                    style = MonoMetricMedium,
-                                    color = MaterialTheme.colorScheme.primary
+                                    "f=${saved.diameterOrDepthMm.roundToInt()} mm · Ø ${"%.2f".format(saved.pinholeDiameterMm)} mm · ${saved.locationLabel}",
+                                    style = MonoMetricSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                if (state.cameraConfig.cylinderPaperHeightMm != null) {
-                                    TextButton(
-                                        onClick = { onUpdateConfig { it.copy(cylinderPaperHeightMm = null) } },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                    ) {
-                                        Text("Máx", style = MaterialTheme.typography.labelSmall)
+                            }
+                            IconButton(
+                                onClick = { onDeleteSavedCamera(saved.id) },
+                                modifier = Modifier.testTag("delete_saved_cam_${saved.id}")
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = strings.camCdDeleteProfile, tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Local JSON Backup & Restore Card
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+            modifier = Modifier.testTag("card_backup_restore")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(strings.backupCardTitle, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = strings.backupCardDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val stamp = SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(Date())
+                            exportBackupLauncher.launch("EstenopoSolar_backup_$stamp.json")
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("btn_backup_export")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.backupExportBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("btn_backup_import")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.backupImportBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        val isLandscapeTwoPane = maxWidth >= 600.dp && maxWidth > maxHeight
+
+        if (isLandscapeTwoPane) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SubTabRow()
+                if (selectedSubTab == 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(0.5f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ContainerAndMeasuresSection()
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(0.5f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            PaperAndBlueprintSection()
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { showRegisterFieldDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("field_register_btn")
+                        ) {
+                            Icon(Icons.Default.AddLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(strings.fieldRegisterBtn)
+                        }
+                        if (deployedCameras.isEmpty()) {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(strings.fieldEmptyTitle, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        strings.fieldEmptyDesc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        } else {
+                            deployedCameras.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    pair.forEach { dep ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            DeployedCameraCard(
+                                                deployment = dep,
+                                                onLoad = { onLoadDeployment(dep) },
+                                                onToggleCollected = { onSetDeploymentCollected(dep.id, !dep.isCollected) },
+                                                onEdit = { editingDeployment = dep },
+                                                onViewOnMap = { onViewDeploymentOnMap(dep) },
+                                                onRoute = { launchGeoNavigation(context, dep) },
+                                                onPreviewPhoto = { uri -> previewPhotoUri = uri },
+                                                onDelete = { onDeleteDeployment(dep.id) }
+                                            )
+                                        }
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
                         }
-                        Slider(
-                            value = state.metrics.optimalPaperHeightMm.toFloat().coerceIn(30f, maxCanPaperHeight.toFloat()),
-                            onValueChange = { h ->
-                                onUpdateConfig { it.copy(cylinderPaperHeightMm = h.roundToInt().toDouble()) }
-                            },
-                            valueRange = 30f..maxCanPaperHeight.toFloat().coerceAtLeast(35f),
-                            modifier = Modifier.testTag("slider_cylinder_paper_height")
-                        )
-                    } else {
-                        LabeledMetricSlider(
-                            label = "Profundidad caja (Focal f)",
-                            valueText = "${state.cameraConfig.diameterOrDepthMm.roundToInt()} mm",
-                            value = state.cameraConfig.diameterOrDepthMm.toFloat(),
-                            range = 20f..250f,
-                            testTag = "slider_box_depth",
-                            onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", diameterOrDepthMm = v.toDouble()) } }
-                        )
-                        LabeledMetricSlider(
-                            label = "Ancho del papel",
-                            valueText = "${state.cameraConfig.widthMm.roundToInt()} mm",
-                            value = state.cameraConfig.widthMm.toFloat(),
-                            range = 36f..254f,
-                            testTag = "slider_box_width",
-                            onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", widthMm = v.toDouble()) } }
-                        )
-                        LabeledMetricSlider(
-                            label = "Alto del papel",
-                            valueText = "${state.cameraConfig.heightMm.roundToInt()} mm",
-                            value = state.cameraConfig.heightMm.toFloat(),
-                            range = 24f..203f,
-                            testTag = "slider_box_height",
-                            onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", heightMm = v.toDouble()) } }
-                        )
-                        LabeledMetricSlider(
-                            label = "FOV objetivo (focal óptima)",
-                            valueText = "${state.cameraConfig.targetBoxFovDeg.roundToInt()}°",
-                            value = state.cameraConfig.targetBoxFovDeg.toFloat(),
-                            range = 55f..120f,
-                            testTag = "slider_box_target_fov",
-                            onValueChange = { v -> onUpdateConfig { it.copy(targetBoxFovDeg = v.toDouble()) } }
-                        )
-                        OutlinedButton(
-                            onClick = onApplyOptimalBoxFocal,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("btn_apply_optimal_box_focal")
-                        ) {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Aplicar focal óptima (${state.metrics.optimalFocalLengthMm.roundToInt()} mm)")
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-
-                    LabeledMetricSlider(
-                        label = "Diámetro del estenopo",
-                        valueText = "${"%.2f".format(state.cameraConfig.pinholeDiameterMm)} mm (f/${state.metrics.fStop.roundToInt()})",
-                        value = state.cameraConfig.pinholeDiameterMm.toFloat(),
-                        range = 0.15f..1.10f,
-                        testTag = "slider_pinhole_diameter",
-                        onValueChange = { v ->
-                            onUpdateConfig { it.copy(pinholeDiameterMm = (v * 100).roundToInt() / 100.0) }
-                        }
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Óptimo Rayleigh: ${"%.2f".format(state.metrics.rayleighPinholeMm)} mm",
-                                style = MonoMetricSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                state.metrics.needleRecommendation,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        AssistChip(
-                            onClick = onApplyRayleighOptimal,
-                            label = { Text("Aplicar óptimo") },
-                            leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("btn_apply_rayleigh")
-                        )
+                        Spacer(modifier = Modifier.height(8.dp))
                     }
                 }
             }
-
-            // 4. Photographic Paper Selector (includes Fomaspeed Pan N 312 RC)
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 760.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                SubTabRow()
+                if (selectedSubTab == 0) {
+                    ContainerAndMeasuresSection()
+                    PaperAndBlueprintSection()
+                    Spacer(modifier = Modifier.height(12.dp))
+                } else {
+                    Button(
+                        onClick = { showRegisterFieldDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("field_register_btn")
                     ) {
-                        Text("Papel fotográfico / Emulsión", style = MaterialTheme.typography.titleMedium)
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
-                        ) {
-                            Text(
-                                text = state.cameraConfig.paperType.visualProfile.surfaceFinish,
-                                style = MonoMetricSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(PaperType.entries) { paper ->
-                            FilterChip(
-                                selected = state.cameraConfig.paperType == paper,
-                                onClick = { onUpdateConfig { it.copy(paperType = paper) } },
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(paper.visualProfile.skyMidColor)
-                                            .border(1.dp, paper.visualProfile.trailGlowColor, CircleShape)
-                                    )
-                                },
-                                label = { Text(paper.displayName) },
-                                modifier = Modifier.testTag("paper_chip_${paper.name}")
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = "ISO eq. ${state.cameraConfig.paperType.isoEquivalent.roundToInt()} · ${state.cameraConfig.paperType.solargraphyNote}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // 5. Optimal Paper & Box Focal Blueprint Summary
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Straighten, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.AddLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Dimensiones óptimas calculadas", style = MaterialTheme.typography.titleMedium)
+                        Text(strings.fieldRegisterBtn)
                     }
-                    BlueprintSpecRow(
-                        "Corte de papel activo",
-                        "${state.metrics.optimalPaperWidthMm.roundToInt()} × ${state.metrics.optimalPaperHeightMm.roundToInt()} mm (${"%.1f".format(state.metrics.optimalPaperWidthMm / 10.0)}×${"%.1f".format(state.metrics.optimalPaperHeightMm / 10.0)} cm)"
-                    )
-                    BlueprintSpecRow("Formato comercial", state.metrics.nearestStandardPaper)
-                    BlueprintSpecRow("Focal óptima", "${state.metrics.optimalFocalLengthMm.roundToInt()} mm")
-                    BlueprintSpecRow("Círculo de luz / FOV", "Ø ${state.metrics.circleOfIlluminationMm.roundToInt()} mm · ${state.metrics.horizontalFovDeg.roundToInt()}°×${state.metrics.verticalFovDeg.roundToInt()}°")
-                    BlueprintSpecRow(
-                        if (state.cameraConfig.geometry == ContainerGeometry.FLAT_BOX) "Caída luz (cos⁴θ)" else "Caída luz (cos²θ)",
-                        "${state.metrics.edgeIlluminationPercent.roundToInt()}% en extremos"
-                    )
-                    BlueprintSpecRow("Desenfoque estenopo", "${"%.2f".format(state.metrics.blurCircleMm)} mm (geom. + difracción)")
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-                    PaperSheetPackingSection(
-                        config = state.cameraConfig,
-                        activeWidthMm = state.metrics.optimalPaperWidthMm,
-                        activeHeightMm = state.metrics.optimalPaperHeightMm,
-                        onSelectTargetSheet = { sheet ->
-                            onUpdateConfig { it.copy(targetSheet = sheet) }
-                        },
-                        onApplyCylinderCut = onApplyCylinderPaperCut
-                    )
-
-                    state.metrics.opticalWarning?.let { warning ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 6. Saved Profiles in Local DB
-            if (savedCameras.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Perfiles guardados (${savedCameras.size})", style = MaterialTheme.typography.titleMedium)
-                    savedCameras.forEach { saved ->
+                    if (deployedCameras.isEmpty()) {
                         Card(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onLoadSavedCamera(saved) }
-                                .testTag("saved_cam_${saved.id}")
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(saved.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "f=${saved.diameterOrDepthMm.roundToInt()} mm · Ø ${"%.2f".format(saved.pinholeDiameterMm)} mm · ${saved.locationLabel}",
-                                        style = MonoMetricSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onDeleteSavedCamera(saved.id) },
-                                    modifier = Modifier.testTag("delete_saved_cam_${saved.id}")
-                                ) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Eliminar perfil", tint = MaterialTheme.colorScheme.error)
-                                }
+                                Text(strings.fieldEmptyTitle, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    strings.fieldEmptyDesc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            } else {
-                // En campo tab: Deployed Field Cameras + Pickup Reminders
-                Button(
-                    onClick = { showRegisterFieldDialog = true },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("field_register_btn")
-                ) {
-                    Icon(Icons.Default.AddLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Registrar cámara actual en campo")
-                }
-
-                if (deployedCameras.isEmpty()) {
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text("Sin cámaras desplegadas aún", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Registra dónde dejas cada lata o caja, su acimut/inclinación y programa una notificación local para recordar cuándo volver a recogerla.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        deployedCameras.forEach { dep ->
+                            DeployedCameraCard(
+                                deployment = dep,
+                                onLoad = { onLoadDeployment(dep) },
+                                onToggleCollected = { onSetDeploymentCollected(dep.id, !dep.isCollected) },
+                                onEdit = { editingDeployment = dep },
+                                onViewOnMap = { onViewDeploymentOnMap(dep) },
+                                onRoute = { launchGeoNavigation(context, dep) },
+                                onPreviewPhoto = { uri -> previewPhotoUri = uri },
+                                onDelete = { onDeleteDeployment(dep.id) }
                             )
                         }
                     }
-                } else {
-                    deployedCameras.forEach { dep ->
-                        DeployedCameraCard(
-                            deployment = dep,
-                            onLoad = { onLoadDeployment(dep) },
-                            onToggleCollected = { onSetDeploymentCollected(dep.id, !dep.isCollected) },
-                            onDelete = { onDeleteDeployment(dep.id) }
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
-                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }
@@ -617,12 +845,12 @@ fun CameraSetupScreen(
     if (showSaveDialog) {
         AlertDialog(
             onDismissRequest = { showSaveDialog = false },
-            title = { Text("Guardar perfil de cámara") },
+            title = { Text(strings.camSaveDialogTitle) },
             text = {
                 OutlinedTextField(
                     value = saveNameInput,
                     onValueChange = { saveNameInput = it },
-                    label = { Text("Nombre del perfil") },
+                    label = { Text(strings.camSaveDialogLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("save_profile_name_input")
                 )
@@ -634,10 +862,10 @@ fun CameraSetupScreen(
                         showSaveDialog = false
                     },
                     modifier = Modifier.testTag("confirm_save_profile_btn")
-                ) { Text("Guardar") }
+                ) { Text(strings.btnSave) }
             },
             dismissButton = {
-                TextButton(onClick = { showSaveDialog = false }) { Text("Cancelar") }
+                TextButton(onClick = { showSaveDialog = false }) { Text(strings.btnCancel) }
             }
         )
     }
@@ -647,12 +875,47 @@ fun CameraSetupScreen(
             defaultName = state.cameraConfig.name,
             defaultDurationDays = state.window.durationDays,
             locationLabel = state.location.label,
+            onCreateTempPhotoUri = onCreateTempPhotoUri,
             onDismiss = { showRegisterFieldDialog = false },
-            onConfirm = { spotName, days, remind, notes ->
-                onRegisterDeployment(spotName, days, remind, notes)
+            onConfirm = { spotName, days, remind, notes, spotPhotoUri ->
+                onRegisterDeployment(spotName, days, remind, notes, spotPhotoUri)
                 showRegisterFieldDialog = false
             }
         )
+    }
+
+    editingDeployment?.let { target ->
+        EditFieldDeploymentDialog(
+            deployment = target,
+            onCreateTempPhotoUri = onCreateTempPhotoUri,
+            onDismiss = { editingDeployment = null },
+            onConfirm = { notes, spotPhotoUri ->
+                onUpdateDeploymentDetails(target.id, notes, spotPhotoUri)
+                editingDeployment = null
+            }
+        )
+    }
+
+    previewPhotoUri?.let { uriStr ->
+        Dialog(onDismissRequest = { previewPhotoUri = null }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    AsyncImage(
+                        model = Uri.parse(uriStr),
+                        contentDescription = strings.deploySpotPhotoLabel,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp)
+                            .clickable { previewPhotoUri = null }
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -661,19 +924,25 @@ private fun DeployedCameraCard(
     deployment: DeployedCameraEntity,
     onLoad: () -> Unit,
     onToggleCollected: () -> Unit,
+    onEdit: () -> Unit,
+    onViewOnMap: () -> Unit,
+    onRoute: () -> Unit,
+    onPreviewPhoto: (String) -> Unit,
     onDelete: () -> Unit
 ) {
-    val dateFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale("es", "ES")) }
+    val activeLang = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
+    val dateFormat = remember(activeLang) { SimpleDateFormat("dd MMM yyyy", activeLang.toJavaLocale()) }
     val now = System.currentTimeMillis()
     val millisRemaining = deployment.pickupAtMillis - now
     val daysRemaining = kotlin.math.ceil(millisRemaining / 86_400_000.0).toInt()
     val isReady = !deployment.isCollected && millisRemaining <= 0L
 
     val statusText = when {
-        deployment.isCollected -> "Recogida"
-        isReady -> "¡Lista para recoger!"
-        daysRemaining == 1 -> "Recoger mañana"
-        else -> "Faltan $daysRemaining días"
+        deployment.isCollected -> strings.fieldStatusCollected
+        isReady -> strings.fieldStatusReady
+        daysRemaining == 1 -> strings.fieldStatusTomorrow
+        else -> strings.fieldStatusDaysLeft(daysRemaining)
     }
     val statusContainer = when {
         deployment.isCollected -> MaterialTheme.colorScheme.surfaceContainerHighest
@@ -735,7 +1004,7 @@ private fun DeployedCameraCard(
             }
 
             Text(
-                text = "Instalada: ${dateFormat.format(Date(deployment.installedAtMillis))} · Recogida: ${dateFormat.format(Date(deployment.pickupAtMillis))}",
+                text = "${strings.fieldInstalledPrefix}: ${dateFormat.format(Date(deployment.installedAtMillis))} · ${strings.fieldPickupPrefix}: ${dateFormat.format(Date(deployment.pickupAtMillis))}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -746,26 +1015,83 @@ private fun DeployedCameraCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "f=${deployment.diameterOrDepthMm.roundToInt()}mm · ${deployment.azimuthDeg.roundToInt()}° ${compassShortLabel(deployment.azimuthDeg)} · tilt ${deployment.tiltDeg.roundToInt()}°",
+                    text = "f=${deployment.diameterOrDepthMm.roundToInt()}mm · ${deployment.azimuthDeg.roundToInt()}° ${compassShortLabel(deployment.azimuthDeg, strings)} · ${strings.tiltShort} ${deployment.tiltDeg.roundToInt()}°",
                     style = MonoMetricSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
                 if (deployment.reminderEnabled && !deployment.isCollected) {
                     Icon(
                         imageVector = Icons.Default.NotificationsActive,
-                        contentDescription = "Recordatorio activo",
+                        contentDescription = strings.cdReminderActive,
                         tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
-            if (deployment.notes.isNotBlank()) {
-                Text(
-                    text = deployment.notes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (deployment.spotPhotoUri.isNotBlank()) {
+                    AsyncImage(
+                        model = Uri.parse(deployment.spotPhotoUri),
+                        contentDescription = strings.deploySpotPhotoLabel,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .clickable { onPreviewPhoto(deployment.spotPhotoUri) }
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (deployment.notes.isNotBlank()) {
+                        Text(
+                            text = deployment.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = onEdit,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("deployed_edit_${deployment.id}")
+                        ) {
+                            Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.fieldBtnEditNotes)
+                        }
+                        TextButton(
+                            onClick = onViewOnMap,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("deployed_map_${deployment.id}")
+                        ) {
+                            Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.fieldBtnViewMap)
+                        }
+                        TextButton(
+                            onClick = onRoute,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("deployed_route_${deployment.id}")
+                        ) {
+                            Icon(Icons.Default.Directions, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.fieldBtnRoute)
+                        }
+                    }
+                }
             }
 
             Row(
@@ -778,7 +1104,7 @@ private fun DeployedCameraCard(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier.testTag("deployed_load_${deployment.id}")
                 ) {
-                    Text("Cargar")
+                    Text(strings.fieldBtnLoad)
                 }
                 FilterChip(
                     selected = deployment.isCollected,
@@ -790,7 +1116,7 @@ private fun DeployedCameraCard(
                             modifier = Modifier.size(16.dp)
                         )
                     },
-                    label = { Text(if (deployment.isCollected) "Reactivar" else "Recogida") },
+                    label = { Text(if (deployment.isCollected) strings.fieldBtnReactivate else strings.fieldBtnCollected) },
                     modifier = Modifier.testTag("deployed_collect_${deployment.id}")
                 )
                 Spacer(modifier = Modifier.weight(1f))
@@ -800,7 +1126,7 @@ private fun DeployedCameraCard(
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Eliminar cámara en campo",
+                        contentDescription = strings.cdDeleteFieldCam,
                         tint = MaterialTheme.colorScheme.error
                     )
                 }
@@ -815,6 +1141,7 @@ private fun PresetContainerCard(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val activeLang = LocalAppLanguage.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
@@ -836,14 +1163,14 @@ private fun PresetContainerCard(
                 modifier = Modifier.size(18.dp)
             )
             Text(
-                text = preset.name,
+                text = DomainLocalizer.containerPresetName(preset.id, preset.name, activeLang),
                 style = MaterialTheme.typography.titleSmall,
                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = preset.subtitle,
+                text = DomainLocalizer.containerPresetSubtitle(preset.id, preset.subtitle, activeLang),
                 style = MaterialTheme.typography.bodySmall,
                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -900,26 +1227,32 @@ private fun PaperSheetPackingSection(
     onSelectTargetSheet: (StandardDarkroomSheet) -> Unit,
     onApplyCylinderCut: (widthMm: Double, heightMm: Double, label: String) -> Unit
 ) {
+    val activeLang = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
     val selectedSheet = config.targetSheet
-    val cutPresets = remember(config.geometry, config.diameterOrDepthMm, config.heightMm, selectedSheet) {
+    val sheetLabel = DomainLocalizer.standardSheetLabel(selectedSheet, activeLang)
+    val cutPresets = remember(config.geometry, config.diameterOrDepthMm, config.heightMm, selectedSheet, activeLang) {
         if (config.geometry == ContainerGeometry.CYLINDER) {
-            PinholeOpticsEngine.buildCylinderCutPresets(config)
+            OpticsLocalizer.buildCylinderCutPresets(config, activeLang)
         } else {
             emptyList()
         }
     }
-    val packing = remember(selectedSheet, activeWidthMm, activeHeightMm) {
-        PinholeOpticsEngine.calculateSheetPacking(
-            sheet = selectedSheet,
-            cutWidthMm = activeWidthMm,
-            cutHeightMm = activeHeightMm
+    val packing = remember(selectedSheet, activeWidthMm, activeHeightMm, activeLang) {
+        OpticsLocalizer.localizeSheetPacking(
+            PinholeOpticsEngine.calculateSheetPacking(
+                sheet = selectedSheet,
+                cutWidthMm = activeWidthMm,
+                cutHeightMm = activeHeightMm
+            ),
+            activeLang
         )
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (cutPresets.isNotEmpty()) {
             Text(
-                text = "Cortes optimizados para ${selectedSheet.label}",
+                text = "${strings.camCutPresetsTitlePrefix} $sheetLabel",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -953,9 +1286,12 @@ private fun PaperSheetPackingSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Mi hoja comercial (${selectedSheet.widthMm.roundToInt()}×${selectedSheet.heightMm.roundToInt()} mm)", style = MaterialTheme.typography.titleSmall)
             Text(
-                text = "${packing.piecesPerSheet} foto(s) · ${packing.utilizationPercent}% uso",
+                "${strings.camMySheetPrefix} (${selectedSheet.widthMm.roundToInt()}×${selectedSheet.heightMm.roundToInt()} mm)",
+                style = MaterialTheme.typography.titleSmall
+            )
+            Text(
+                text = "${packing.piecesPerSheet} ${strings.camPhotosWord} · ${packing.utilizationPercent}% ${strings.camUsageWord}",
                 style = MonoMetricSmall,
                 color = if (packing.piecesPerSheet >= 2 && packing.wastePercent <= 25) SolarAmber else MaterialTheme.colorScheme.secondary
             )
@@ -966,7 +1302,7 @@ private fun PaperSheetPackingSection(
                 FilterChip(
                     selected = selectedSheet == sheet,
                     onClick = { onSelectTargetSheet(sheet) },
-                    label = { Text(sheet.label) },
+                    label = { Text(DomainLocalizer.standardSheetLabel(sheet, activeLang)) },
                     modifier = Modifier.testTag("sheet_chip_${sheet.name}")
                 )
             }
@@ -993,7 +1329,7 @@ private fun PaperSheetPackingSection(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "${selectedSheet.label}: ${packing.piecesPerSheet} corte(s) de ${"%.1f".format(activeWidthMm / 10.0)}×${"%.1f".format(activeHeightMm / 10.0)} cm",
+                        text = "$sheetLabel · ${packing.piecesPerSheet} ${strings.camCutsWord} (${"%.1f".format(activeWidthMm / 10.0)}×${"%.1f".format(activeHeightMm / 10.0)} cm)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -1011,7 +1347,7 @@ private fun PaperSheetPackingSection(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.testTag("btn_optimize_zero_waste")
                         ) {
-                            Text("Optimizar a 2 fotos/hoja (0% restos)", style = MaterialTheme.typography.labelMedium)
+                            Text(strings.camOptimizeZeroWasteBtn, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }

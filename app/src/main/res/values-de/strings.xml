@@ -1,0 +1,55 @@
+<resources>
+    <string name="app_name">Estenopo Solar</string>
+
+    <!-- Navigation -->
+    <string name="nav_simulator">Simulator</string>
+    <string name="nav_camera">Kamera</string>
+    <string name="nav_map">Karte &amp; GPS</string>
+    <string name="nav_exposures">Belichtung</string>
+
+    <!-- Top bar & Actions -->
+    <string name="action_export_pdf">PDF exportieren</string>
+    <string name="action_share_pdf">PDF teilen</string>
+    <string name="action_save_pdf">PDF speichern</string>
+    <string name="action_toggle_theme">Dunkel-/Hell-Modus wechseln</string>
+    <string name="action_use_gps">GPS nutzen</string>
+    <string name="action_auto_orient">Kamera automatisch ausrichten</string>
+    <string name="action_apply_rayleigh">Rayleigh-Optimum anwenden</string>
+    <string name="action_apply_to_simulator">Auf Simulator anwenden</string>
+    <string name="action_save_preset">Profil speichern</string>
+    <string name="action_add_exposure">Neue Belichtung</string>
+
+    <!-- Simulator Screen -->
+    <string name="sim_title">Solarigrafie-Simulator</string>
+    <string name="sim_mode_trails">Sonnenspuren</string>
+    <string name="sim_mode_optics">Optischer Schnitt</string>
+    <string name="sim_orientation_header">Ausrichtung &amp; Bildausschnitt</string>
+    <string name="sim_azimuth">Azimut</string>
+    <string name="sim_tilt">Vertikale Neigung</string>
+    <string name="sim_window_label">Astronomisches Fenster</string>
+
+    <!-- Camera Setup Screen -->
+    <string name="cam_title">Kamera-Konfiguration</string>
+    <string name="cam_presets_title">Gängige Gehäuse-Voreinstellungen</string>
+    <string name="cam_geometry_cylinder">Zylindrisch (Dose / Rohr)</string>
+    <string name="cam_geometry_box">Flachbox (Rechteckig)</string>
+    <string name="cam_optimal_blueprint">Berechnete Optimalmaße</string>
+    <string name="cam_saved_profiles">Gespeicherte Profile</string>
+
+    <!-- Map & GPS Screen -->
+    <string name="map_title">Karte &amp; GPS-Koordinaten</string>
+    <string name="map_tap_hint">Karte antippen oder GPS verwenden</string>
+    <string name="map_gps_locating">GPS-Signal wird erfasst…</string>
+    <string name="map_permission_denied">Standortberechtigung verweigert. Karte antippen oder Koordinaten manuell eingeben.</string>
+    <string name="map_solar_summary">Solare Ephemeriden des Standorts</string>
+
+    <!-- Exposure Database Screen -->
+    <string name="exp_title">Belichtungsdatenbank</string>
+    <string name="exp_events_title">Konfigurierbare Sonnenwenden &amp; Äquinoktien</string>
+    <string name="exp_search_hint">Papier, Sonnenwende oder Dauer suchen…</string>
+    <string name="exp_daylight_calc">Tageslicht-Rechner (Sunny 16 + Reziprozität)</string>
+
+    <!-- PDF feedback -->
+    <string name="pdf_saved_success">Technisches PDF-Datenblatt erfolgreich gespeichert</string>
+    <string name="pdf_error">PDF-Datei konnte nicht erstellt werden</string>
+</resources>

@@ -1,5 +1,6 @@
 package com.example.service
 
+import com.example.i18n.AppLanguage
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
@@ -12,7 +13,8 @@ import java.nio.charset.StandardCharsets
 data class GoogleMapSession(
     val apiKey: String,
     val sessionToken: String,
-    val expiresAtMillis: Long
+    val expiresAtMillis: Long,
+    val languageTag: String = "es-ES"
 )
 
 sealed class GoogleSessionResult {
@@ -76,7 +78,8 @@ object GoogleMapTilesHelper {
     fun parseSession(
         body: String,
         apiKey: String,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        languageTag: String = "es-ES"
     ): GoogleMapSession? {
         val token = sessionFieldRegex.find(body)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         if (token.isEmpty()) return null
@@ -89,32 +92,75 @@ object GoogleMapTilesHelper {
         return GoogleMapSession(
             apiKey = apiKey,
             sessionToken = token,
-            expiresAtMillis = expiresAtMillis
+            expiresAtMillis = expiresAtMillis,
+            languageTag = languageTag
         )
     }
 
-    fun parseApiErrorMessage(body: String?, statusCode: Int): String {
+    fun parseApiErrorMessage(
+        body: String?,
+        statusCode: Int,
+        appLanguage: AppLanguage = AppLanguage.ES
+    ): String {
         val rawApiMsg = if (!body.isNullOrBlank()) {
             errorMessageRegex.find(body)?.groupValues?.getOrNull(1)
                 ?.replace("\\\"", "\"")
                 ?.replace("\\n", " ")
                 ?.trim()
         } else null
+        if (!rawApiMsg.isNullOrBlank()) return "Google Maps ($statusCode): $rawApiMsg"
 
-        return when {
-            !rawApiMsg.isNullOrBlank() -> "Google Maps ($statusCode): $rawApiMsg"
-            statusCode == 400 -> "Google Maps (400): API Key no válida o petición incorrecta."
-            statusCode == 403 -> "Google Maps (403): Clave denegada o falta activar 'Map Tiles API' en Google Cloud."
-            statusCode == 429 -> "Google Maps (429): Cuota de peticiones superada."
-            else -> "Google Maps devolvió error HTTP $statusCode."
+        val lang = AppLanguage.resolve(appLanguage)
+        return when (statusCode) {
+            400 -> when (lang) {
+                AppLanguage.EN -> "Google Maps (400): Invalid API Key or bad request."
+                AppLanguage.FR -> "Google Maps (400) : Clé API invalide ou requête incorrecte."
+                AppLanguage.DE -> "Google Maps (400): Ungültiger API-Schlüssel oder Anfragefehler."
+                AppLanguage.PT -> "Google Maps (400): Chave API inválida ou pedido incorreto."
+                else -> "Google Maps (400): API Key no válida o petición incorrecta."
+            }
+            403 -> when (lang) {
+                AppLanguage.EN -> "Google Maps (403): Key denied or 'Map Tiles API' is not enabled in Google Cloud."
+                AppLanguage.FR -> "Google Maps (403) : Clé refusée ou 'Map Tiles API' désactivée dans Google Cloud."
+                AppLanguage.DE -> "Google Maps (403): Schlüssel abgelehnt oder 'Map Tiles API' nicht aktiviert."
+                AppLanguage.PT -> "Google Maps (403): Chave recusada ou falta ativar 'Map Tiles API' no Google Cloud."
+                else -> "Google Maps (403): Clave denegada o falta activar 'Map Tiles API' en Google Cloud."
+            }
+            429 -> when (lang) {
+                AppLanguage.EN -> "Google Maps (429): Request quota exceeded."
+                AppLanguage.FR -> "Google Maps (429) : Quota de requêtes dépassé."
+                AppLanguage.DE -> "Google Maps (429): Anfragekontingent überschritten."
+                AppLanguage.PT -> "Google Maps (429): Limite de pedidos excedido."
+                else -> "Google Maps (429): Cuota de peticiones superada."
+            }
+            else -> when (lang) {
+                AppLanguage.EN -> "Google Maps returned HTTP error $statusCode."
+                AppLanguage.FR -> "Google Maps a renvoyé l'erreur HTTP $statusCode."
+                AppLanguage.DE -> "Google Maps gab HTTP-Fehler $statusCode zurück."
+                AppLanguage.PT -> "Google Maps devolveu erro HTTP $statusCode."
+                else -> "Google Maps devolvió error HTTP $statusCode."
+            }
         }
     }
 
-    fun maskApiKey(apiKey: String): String {
+    fun maskApiKey(apiKey: String, appLanguage: AppLanguage = AppLanguage.ES): String {
         val trimmed = apiKey.trim()
+        val lang = AppLanguage.resolve(appLanguage)
         return when {
-            trimmed.isEmpty() -> "Sin API key"
-            trimmed.length <= 10 -> "Clave guardada (${trimmed.length} car.)"
+            trimmed.isEmpty() -> when (lang) {
+                AppLanguage.EN -> "No API key"
+                AppLanguage.FR -> "Aucune clé API"
+                AppLanguage.DE -> "Kein API-Key"
+                AppLanguage.PT -> "Sem chave API"
+                else -> "Sin API key"
+            }
+            trimmed.length <= 10 -> when (lang) {
+                AppLanguage.EN -> "Saved key (${trimmed.length} chars)"
+                AppLanguage.FR -> "Clé enregistrée (${trimmed.length} car.)"
+                AppLanguage.DE -> "Gespeichert (${trimmed.length} Z.)"
+                AppLanguage.PT -> "Chave guardada (${trimmed.length} car.)"
+                else -> "Clave guardada (${trimmed.length} car.)"
+            }
             else -> "${trimmed.take(6)}…${trimmed.takeLast(4)}"
         }
     }
@@ -129,22 +175,39 @@ object GoogleMapTilesHelper {
 
     suspend fun getOrCreateSession(
         client: OkHttpClient,
-        apiKey: String
+        apiKey: String,
+        appLanguage: AppLanguage = AppLanguage.ES
     ): GoogleSessionResult {
+        val lang = AppLanguage.resolve(appLanguage)
         val cleanedKey = apiKey.trim()
         if (cleanedKey.isEmpty()) {
-            return GoogleSessionResult.Error("Falta insertar la API Key de Google Maps.")
+            val missingMsg = when (lang) {
+                AppLanguage.EN -> "Google Maps API Key is missing."
+                AppLanguage.FR -> "La clé API Google Maps est manquante."
+                AppLanguage.DE -> "Google Maps API-Schlüssel fehlt."
+                AppLanguage.PT -> "Falta inserir a chave API do Google Maps."
+                else -> "Falta insertar la API Key de Google Maps."
+            }
+            return GoogleSessionResult.Error(missingMsg)
         }
+
+        val bcp47 = lang.bcp47Tag.ifBlank { "en-US" }
+        val region = lang.mapsRegion
 
         return sessionMutex.withLock {
             val now = System.currentTimeMillis()
             val current = cachedSession
-            if (current != null && current.apiKey == cleanedKey && now < current.expiresAtMillis) {
+            if (current != null &&
+                current.apiKey == cleanedKey &&
+                current.languageTag == bcp47 &&
+                now < current.expiresAtMillis
+            ) {
                 return@withLock GoogleSessionResult.Success(current)
             }
 
             try {
-                val requestBody = buildCreateSessionPayload().toRequestBody(jsonMediaType)
+                val payload = buildCreateSessionPayload(language = bcp47, region = region)
+                val requestBody = payload.toRequestBody(jsonMediaType)
                 val request = Request.Builder()
                     .url(buildCreateSessionUrl(cleanedKey))
                     .post(requestBody)
@@ -157,16 +220,23 @@ object GoogleMapTilesHelper {
                     if (!response.isSuccessful || bodyStr.isNullOrBlank()) {
                         cachedSession = null
                         return@withLock GoogleSessionResult.Error(
-                            message = parseApiErrorMessage(bodyStr, response.code),
+                            message = parseApiErrorMessage(bodyStr, response.code, lang),
                             httpCode = response.code
                         )
                     }
 
-                    val parsed = parseSession(bodyStr, cleanedKey, now)
+                    val parsed = parseSession(bodyStr, cleanedKey, now, languageTag = bcp47)
                     if (parsed == null) {
                         cachedSession = null
+                        val unexpectedMsg = when (lang) {
+                            AppLanguage.EN -> "Unexpected response while creating Google Maps session."
+                            AppLanguage.FR -> "Réponse inattendue lors de la création de session Google Maps."
+                            AppLanguage.DE -> "Unerwartete Antwort beim Erstellen der Google-Maps-Sitzung."
+                            AppLanguage.PT -> "Resposta inesperada ao criar sessão do Google Maps."
+                            else -> "Respuesta inesperada al crear sesión de Google Maps."
+                        }
                         return@withLock GoogleSessionResult.Error(
-                            message = "Respuesta inesperada al crear sesión de Google Maps.",
+                            message = unexpectedMsg,
                             httpCode = response.code
                         )
                     }
@@ -174,9 +244,21 @@ object GoogleMapTilesHelper {
                     GoogleSessionResult.Success(parsed)
                 }
             } catch (e: Exception) {
-                GoogleSessionResult.Error(
-                    message = "Sin conexión con Google Maps (${e.message ?: "error de red"})."
-                )
+                val netErr = e.message ?: when (lang) {
+                    AppLanguage.EN -> "network error"
+                    AppLanguage.FR -> "erreur réseau"
+                    AppLanguage.DE -> "Netzwerkfehler"
+                    AppLanguage.PT -> "erro de rede"
+                    else -> "error de red"
+                }
+                val offlineMsg = when (lang) {
+                    AppLanguage.EN -> "Unable to reach Google Maps ($netErr)."
+                    AppLanguage.FR -> "Connexion impossible à Google Maps ($netErr)."
+                    AppLanguage.DE -> "Keine Verbindung zu Google Maps ($netErr)."
+                    AppLanguage.PT -> "Sem ligação ao Google Maps ($netErr)."
+                    else -> "Sin conexión con Google Maps ($netErr)."
+                }
+                GoogleSessionResult.Error(message = offlineMsg)
             }
         }
     }

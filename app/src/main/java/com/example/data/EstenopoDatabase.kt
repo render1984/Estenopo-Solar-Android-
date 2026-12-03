@@ -11,7 +11,7 @@ import com.example.domain.SolarAstronomyEngine
 
 @Database(
     entities = [ExposurePresetEntity::class, SavedCameraEntity::class, DeployedCameraEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class EstenopoDatabase : RoomDatabase() {
@@ -53,6 +53,14 @@ abstract class EstenopoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `deployed_cameras` ADD COLUMN `spotPhotoUri` TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun getInstance(context: Context): EstenopoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -60,7 +68,7 @@ abstract class EstenopoDatabase : RoomDatabase() {
                     EstenopoDatabase::class.java,
                     "estenopo_solar_db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -174,42 +182,6 @@ abstract class EstenopoDatabase : RoomDatabase() {
                 recommendedPaper = "Adox MCC / Baritado",
                 climateNote = "Sellar contra humedad con cinta de aluminio",
                 description = "Requiere estenopo muy fino (0.25–0.30 mm) y lata impermeable para evitar moho en la emulsión durante todo el ciclo solar."
-            ),
-            ExposurePresetEntity(
-                title = "Papel Fomaspeed Pan N 312 (RC Mate) — Referencia",
-                category = "Papel Fotográfico",
-                windowTypeName = AstronomicalWindowType.SOLSTICE_TO_SOLSTICE.name,
-                startDayOfYear = SolarAstronomyEngine.DAY_JUNE_SOLSTICE,
-                endDayOfYear = SolarAstronomyEngine.DAY_DEC_SOLSTICE,
-                durationLabel = "1 a 6 meses (sin revelado)",
-                idealFStopRange = "f/170 – f/250",
-                recommendedPaper = "Fomaspeed Pan N 312 (Papel RC)",
-                climateNote = "ISO eq. ~5 · Acabado mate RC sin reflejos",
-                description = "Papel fotográfico RC mate de contraste normal (N 312). Excelente estabilidad dimensional en lata, tonos azul-petróleo y cobre cálido al invertir."
-            ),
-            ExposurePresetEntity(
-                title = "Papel Ilford Multigrade V RC — Referencia",
-                category = "Papel Fotográfico",
-                windowTypeName = AstronomicalWindowType.SOLSTICE_TO_SOLSTICE.name,
-                startDayOfYear = SolarAstronomyEngine.DAY_JUNE_SOLSTICE,
-                endDayOfYear = SolarAstronomyEngine.DAY_DEC_SOLSTICE,
-                durationLabel = "2 a 6 meses (sin revelado)",
-                idealFStopRange = "f/180 – f/260",
-                recommendedPaper = "Ilford Multigrade V RC",
-                climateNote = "ISO equivalente ~6 · Escanear e invertir",
-                description = "Papel plastificado (RC) resistente a la humedad. Produce negativos directos visibles al abrir la lata; no fijar químicamente, escanear directamente."
-            ),
-            ExposurePresetEntity(
-                title = "Papel Fomaspeed Variant III — Tonos Cálidos",
-                category = "Papel Fotográfico",
-                windowTypeName = AstronomicalWindowType.EQUINOX_TO_SOLSTICE.name,
-                startDayOfYear = SolarAstronomyEngine.DAY_MARCH_EQUINOX,
-                endDayOfYear = SolarAstronomyEngine.DAY_JUNE_SOLSTICE,
-                durationLabel = "1 a 4 meses (sin revelado)",
-                idealFStopRange = "f/160 – f/240",
-                recommendedPaper = "Fomaspeed Variant III",
-                climateNote = "ISO equivalente ~5 · Alta sensibilidad UV",
-                description = "Muy apreciado por sus degradados cian, violeta y cobre tras la inversión digital. Excelente en latas de 330 ml y 500 ml."
             ),
             ExposurePresetEntity(
                 title = "Estenopeica Diurna — Sol Directo (Sunny 16)",

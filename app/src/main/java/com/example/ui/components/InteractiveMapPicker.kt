@@ -25,8 +25,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.WarningAmber
@@ -34,9 +38,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,11 +67,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.DeployedCameraEntity
+import com.example.i18n.AppLanguage
+import com.example.i18n.AppStrings
+import com.example.i18n.LocalAppLanguage
+import com.example.i18n.LocalAppStrings
 import com.example.service.GoogleMapTilesHelper
 import com.example.service.GoogleSessionResult
 import com.example.ui.theme.CelestialCyan
@@ -90,9 +105,14 @@ import kotlin.math.sin
 import kotlin.math.sinh
 import kotlin.math.tan
 
-enum class MapLayerMode(val label: String) {
-    SATELLITE("Satélite"),
-    STREET("Mapa")
+enum class MapLayerMode {
+    SATELLITE,
+    STREET;
+
+    fun label(strings: AppStrings): String = when (this) {
+        SATELLITE -> strings.mapLayerSatellite
+        STREET -> strings.mapLayerStreet
+    }
 }
 
 private sealed class TileLoadResult {
@@ -110,12 +130,16 @@ private object MapTileCache {
     // Ephemeral in-memory LRU cache only (respects Esri World Imagery & Google Maps terms)
     val cache = LruCache<String, ImageBitmap>(180)
 
-    fun tileCachePrefix(layerMode: MapLayerMode, googleMapsApiKey: String): String {
+    fun tileCachePrefix(
+        layerMode: MapLayerMode,
+        googleMapsApiKey: String,
+        language: AppLanguage
+    ): String {
         return when (layerMode) {
             MapLayerMode.SATELLITE -> "esri_sat"
             MapLayerMode.STREET -> {
                 val trimmed = googleMapsApiKey.trim()
-                if (trimmed.isEmpty()) "gmaps_none" else "gmaps_${trimmed.hashCode()}"
+                if (trimmed.isEmpty()) "gmaps_none" else "gmaps_${language.code}_${trimmed.hashCode()}"
             }
         }
     }
@@ -125,9 +149,11 @@ private object MapTileCache {
         x: Int,
         y: Int,
         layerMode: MapLayerMode,
-        googleMapsApiKey: String
+        googleMapsApiKey: String,
+        language: AppLanguage,
+        strings: AppStrings
     ): TileLoadResult {
-        val prefix = tileCachePrefix(layerMode, googleMapsApiKey)
+        val prefix = tileCachePrefix(layerMode, googleMapsApiKey, language)
         val cacheKey = "$prefix/$z/$x/$y"
         cache.get(cacheKey)?.let { return TileLoadResult.Success(cacheKey, it) }
 
@@ -153,9 +179,9 @@ private object MapTileCache {
                     MapLayerMode.STREET -> {
                         val cleanedKey = googleMapsApiKey.trim()
                         if (cleanedKey.isEmpty()) {
-                            return@withContext TileLoadResult.Error("Falta insertar la API Key de Google Maps.")
+                            return@withContext TileLoadResult.Error(strings.mapMissingKeyBanner)
                         }
-                        when (val sessionRes = GoogleMapTilesHelper.getOrCreateSession(client, cleanedKey)) {
+                        when (val sessionRes = GoogleMapTilesHelper.getOrCreateSession(client, cleanedKey, language)) {
                             is GoogleSessionResult.Error -> TileLoadResult.Error(sessionRes.message)
                             is GoogleSessionResult.Success -> {
                                 val tileUrl = GoogleMapTilesHelper.build2dTileUrl(
@@ -174,7 +200,7 @@ private object MapTileCache {
                                         GoogleMapTilesHelper.invalidateSession(cleanedKey)
                                         val errBody = resp.body?.string()
                                         return@withContext TileLoadResult.Error(
-                                            GoogleMapTilesHelper.parseApiErrorMessage(errBody, resp.code)
+                                            GoogleMapTilesHelper.parseApiErrorMessage(errBody, resp.code, language)
                                         )
                                     }
                                     if (!resp.isSuccessful) return@withContext TileLoadResult.Unavailable
@@ -237,14 +263,27 @@ fun InteractiveSolarMapPicker(
     onCoordinateSelected: (Double, Double) -> Unit,
     cameraAzimuthDeg: Double = 180.0,
     cameraHorizontalFovDeg: Double = 140.0,
+    deployedCameras: List<DeployedCameraEntity> = emptyList(),
+    selectedDeploymentId: Int? = null,
+    onSelectDeployment: (DeployedCameraEntity?) -> Unit = {},
+    onOpenDeploymentInField: (DeployedCameraEntity) -> Unit = {},
+    onNavigateExternal: (DeployedCameraEntity) -> Unit = {},
+    onExpandClick: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onCloseFullscreen: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val activeLang = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
+    val latestDeployed by rememberUpdatedState(deployedCameras)
+    val latestOnSelectDeployment by rememberUpdatedState(onSelectDeployment)
+    val latestOnCoordSelected by rememberUpdatedState(onCoordinateSelected)
     var zoom by rememberSaveable { mutableIntStateOf(5) }
     var centerLat by remember { mutableDoubleStateOf(selectedLatitude) }
     var centerLon by remember { mutableDoubleStateOf(selectedLongitude) }
     var canvasWidth by remember { mutableIntStateOf(0) }
     var canvasHeight by remember { mutableIntStateOf(0) }
-    var googleMapsError by remember(googleMapsApiKey, layerMode) { mutableStateOf<String?>(null) }
+    var googleMapsError by remember(googleMapsApiKey, layerMode, activeLang) { mutableStateOf<String?>(null) }
 
     // Recenter viewport if coordinates move outside visible canvas (e.g. GPS or manual input)
     LaunchedEffect(selectedLatitude, selectedLongitude, zoom, canvasWidth, canvasHeight) {
@@ -261,7 +300,7 @@ fun InteractiveSolarMapPicker(
     }
 
     val loadedTiles = remember { mutableStateMapOf<String, ImageBitmap>() }
-    val activePrefix = MapTileCache.tileCachePrefix(layerMode, googleMapsApiKey)
+    val activePrefix = MapTileCache.tileCachePrefix(layerMode, googleMapsApiKey, activeLang)
 
     val centerWorldX = lonToWorldX(centerLon, zoom)
     val centerWorldY = latToWorldY(centerLat, zoom)
@@ -286,9 +325,9 @@ fun InteractiveSolarMapPicker(
         }
     }
 
-    LaunchedEffect(visibleTileKeys, activePrefix, googleMapsApiKey, layerMode) {
+    LaunchedEffect(visibleTileKeys, activePrefix, googleMapsApiKey, layerMode, activeLang) {
         if (layerMode == MapLayerMode.STREET && googleMapsApiKey.isBlank()) {
-            googleMapsError = "Inserta tu API Key de Google Maps para cargar la capa Mapa."
+            googleMapsError = strings.mapMissingKeyBanner
             return@LaunchedEffect
         }
 
@@ -300,7 +339,7 @@ fun InteractiveSolarMapPicker(
         val results = coroutineScope {
             missingTiles.map { (tz, tx, ty) ->
                 async {
-                    MapTileCache.loadTile(tz, tx, ty, layerMode, googleMapsApiKey)
+                    MapTileCache.loadTile(tz, tx, ty, layerMode, googleMapsApiKey, activeLang, strings)
                 }
             }.awaitAll()
         }
@@ -331,10 +370,13 @@ fun InteractiveSolarMapPicker(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(330.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.height(330.dp))
+            .clip(if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(20.dp))
             .background(if (isDarkCanvasBackground) Color(0xFF0B111E) else Color(0xFFE4ECF4))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+            .then(
+                if (isFullscreen) Modifier
+                else Modifier.border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+            )
             .onSizeChanged {
                 canvasWidth = it.width
                 canvasHeight = it.height
@@ -342,11 +384,29 @@ fun InteractiveSolarMapPicker(
             .testTag("interactive_map_canvas")
             .pointerInput(zoom, centerLat, centerLon, canvasWidth, canvasHeight) {
                 detectTapGestures { tapOffset ->
-                    val tapWorldX = lonToWorldX(centerLon, zoom) + (tapOffset.x - size.width / 2.0)
-                    val tapWorldY = latToWorldY(centerLat, zoom) + (tapOffset.y - size.height / 2.0)
-                    val newLat = worldYToLat(tapWorldY, zoom)
-                    val newLon = worldXToLon(tapWorldX, zoom)
-                    onCoordinateSelected(newLat, newLon)
+                    val hitRadiusPx = 28.dp.toPx()
+                    val cxW = lonToWorldX(centerLon, zoom)
+                    val cyW = latToWorldY(centerLat, zoom)
+                    val worldSpan = (1 shl zoom) * TILE_PX
+                    val tappedDep = latestDeployed.firstOrNull { dep ->
+                        val dwx = lonToWorldX(dep.longitude, zoom)
+                        val dwy = latToWorldY(dep.latitude, zoom)
+                        var ddx = dwx - cxW
+                        if (ddx > worldSpan / 2.0) ddx -= worldSpan
+                        if (ddx < -worldSpan / 2.0) ddx += worldSpan
+                        val sx = (size.width / 2.0 + ddx).toFloat()
+                        val sy = (size.height / 2.0 + (dwy - cyW)).toFloat()
+                        kotlin.math.hypot((tapOffset.x - sx).toDouble(), (tapOffset.y - sy).toDouble()) <= hitRadiusPx
+                    }
+                    if (tappedDep != null) {
+                        latestOnSelectDeployment(tappedDep)
+                    } else {
+                        val tapWorldX = cxW + (tapOffset.x - size.width / 2.0)
+                        val tapWorldY = cyW + (tapOffset.y - size.height / 2.0)
+                        val newLat = worldYToLat(tapWorldY, zoom)
+                        val newLon = worldXToLon(tapWorldX, zoom)
+                        latestOnCoordSelected(newLat, newLon)
+                    }
                 }
             }
             .pointerInput(zoom) {
@@ -527,6 +587,49 @@ fun InteractiveSolarMapPicker(
                     radius = 4.5f,
                     center = Offset(pinX, pinY)
                 )
+
+                // 4. Deployed Field Camera Markers
+                for (dep in deployedCameras) {
+                    val depWorldX = lonToWorldX(dep.longitude, zoom)
+                    val depWorldY = latToWorldY(dep.latitude, zoom)
+                    var ddx = depWorldX - cxWorld
+                    if (ddx > worldSpan / 2.0) ddx -= worldSpan
+                    if (ddx < -worldSpan / 2.0) ddx += worldSpan
+                    val depX = (w / 2.0 + ddx).toFloat()
+                    val depY = (h / 2.0 + (depWorldY - cyWorld)).toFloat()
+                    if (depX < -30f || depX > w + 30f || depY < -30f || depY > h + 30f) continue
+
+                    val isSelected = dep.id == selectedDeploymentId
+                    val pinColor = if (dep.isCollected) Color(0xFF94A3B8) else Color(0xFF10B981)
+                    if (isSelected) {
+                        drawCircle(
+                            color = CelestialCyan.copy(alpha = 0.32f),
+                            radius = 22f,
+                            center = Offset(depX, depY)
+                        )
+                        drawCircle(
+                            color = CelestialCyan,
+                            radius = 15f,
+                            center = Offset(depX, depY),
+                            style = Stroke(width = 2.4f)
+                        )
+                    }
+                    drawCircle(
+                        color = Color(0xFF06090F),
+                        radius = 11f,
+                        center = Offset(depX, depY)
+                    )
+                    drawCircle(
+                        color = pinColor,
+                        radius = 8.5f,
+                        center = Offset(depX, depY)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = 3.2f,
+                        center = Offset(depX, depY)
+                    )
+                }
             }
         }
 
@@ -560,14 +663,14 @@ fun InteractiveSolarMapPicker(
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 MapLayerPillButton(
-                    label = MapLayerMode.SATELLITE.label,
+                    label = MapLayerMode.SATELLITE.label(strings),
                     icon = Icons.Default.SatelliteAlt,
                     selected = layerMode == MapLayerMode.SATELLITE,
                     testTag = "map_layer_satellite",
                     onClick = { onLayerModeChange(MapLayerMode.SATELLITE) }
                 )
                 MapLayerPillButton(
-                    label = MapLayerMode.STREET.label,
+                    label = MapLayerMode.STREET.label(strings),
                     icon = Icons.Default.Map,
                     selected = layerMode == MapLayerMode.STREET,
                     testTag = "map_layer_street",
@@ -576,8 +679,93 @@ fun InteractiveSolarMapPicker(
             }
         }
 
-        // Google Maps API error/status banner when in STREET mode and Google Maps fails
-        if (layerMode == MapLayerMode.STREET && googleMapsError != null) {
+        // Selected Field Camera Callout Card OR Google Maps API error banner
+        val selectedDep = deployedCameras.firstOrNull { it.id == selectedDeploymentId }
+        if (selectedDep != null) {
+            val nowMs = System.currentTimeMillis()
+            val daysRem = ceil((selectedDep.pickupAtMillis - nowMs) / 86_400_000.0).toInt()
+            val statusBadge = when {
+                selectedDep.isCollected -> strings.mapFieldCamCollected
+                daysRem <= 0 -> "${strings.mapFieldCamActive} · ${strings.fieldStatusReady}"
+                daysRem == 1 -> "${strings.mapFieldCamActive} · ${strings.fieldStatusTomorrow}"
+                else -> "${strings.mapFieldCamActive} · ${strings.fieldStatusDaysLeft(daysRem)}"
+            }
+            Surface(
+                color = Color(0xEB0A0F1A),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 66.dp, bottom = 36.dp)
+                    .border(1.dp, CelestialCyan.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                    .testTag("map_deployment_callout")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (selectedDep.spotPhotoUri.isNotBlank()) {
+                            AsyncImage(
+                                model = selectedDep.spotPhotoUri,
+                                contentDescription = selectedDep.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = selectedDep.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color(0xFFF5EFE6),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = statusBadge,
+                                style = MonoMetricSmall,
+                                color = if (selectedDep.isCollected) Color(0xFF94A3B8) else Color(0xFF34D399)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onSelectDeployment(null) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = strings.langClose, tint = Color(0xFFCBD5E1), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onOpenDeploymentInField(selectedDep) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).testTag("map_callout_open_field")
+                        ) {
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, tint = CelestialCyan, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.mapOpenInFieldTab, color = CelestialCyan, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { onNavigateExternal(selectedDep) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).testTag("map_callout_navigate")
+                        ) {
+                            Icon(Icons.Default.Directions, contentDescription = null, tint = SolarAmber, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.mapNavigateExternal, color = SolarAmber, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        } else if (layerMode == MapLayerMode.STREET && googleMapsError != null) {
             Surface(
                 color = Color(0xEB1B1410),
                 shape = RoundedCornerShape(12.dp),
@@ -610,7 +798,7 @@ fun InteractiveSolarMapPicker(
                         colors = ButtonDefaults.textButtonColors(contentColor = SolarAmber),
                         modifier = Modifier.testTag("map_error_edit_key_btn")
                     ) {
-                        Text("API Key")
+                        Text(strings.mapApiKeyBtn)
                     }
                 }
             }
@@ -625,38 +813,57 @@ fun InteractiveSolarMapPicker(
         ) {
             MapControlIconButton(
                 onClick = { zoom = (zoom + 1).coerceAtMost(MAX_MAP_ZOOM) },
-                contentDescription = "Acercar mapa",
                 testTag = "map_zoom_in"
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
+                Icon(Icons.Default.Add, contentDescription = strings.mapCdZoomIn, tint = Color.White)
             }
             MapControlIconButton(
                 onClick = { zoom = (zoom - 1).coerceAtLeast(MIN_MAP_ZOOM) },
-                contentDescription = "Alejar mapa",
                 testTag = "map_zoom_out"
             ) {
-                Icon(Icons.Default.Remove, contentDescription = null, tint = Color.White)
+                Icon(Icons.Default.Remove, contentDescription = strings.mapCdZoomOut, tint = Color.White)
             }
             MapControlIconButton(
                 onClick = {
                     centerLat = selectedLatitude
                     centerLon = selectedLongitude
                 },
-                contentDescription = "Centrar en marcador",
                 testTag = "map_recenter"
             ) {
-                Icon(Icons.Default.CenterFocusStrong, contentDescription = null, tint = SolarAmber)
+                Icon(Icons.Default.CenterFocusStrong, contentDescription = strings.mapCdRecenter, tint = SolarAmber)
             }
             MapControlIconButton(
                 onClick = onRequestGoogleMapsApiKey,
-                contentDescription = "API Key de Google Maps",
                 testTag = "map_api_key_icon_button"
             ) {
                 Icon(
                     imageVector = Icons.Default.Key,
-                    contentDescription = null,
+                    contentDescription = strings.mapCdApiKey,
                     tint = if (googleMapsApiKey.isNotBlank()) SolarAmber else Color(0xFFCBD5E1)
                 )
+            }
+            if (!isFullscreen && onExpandClick != null) {
+                MapControlIconButton(
+                    onClick = onExpandClick,
+                    testTag = "map_expand_fullscreen_btn"
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Fullscreen,
+                        contentDescription = strings.cdExpandViewer,
+                        tint = Color.White
+                    )
+                }
+            } else if (isFullscreen && onCloseFullscreen != null) {
+                MapControlIconButton(
+                    onClick = onCloseFullscreen,
+                    testTag = "map_close_fullscreen_btn"
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = strings.cdCloseExpandedViewer,
+                        tint = Color.White
+                    )
+                }
             }
         }
 
@@ -671,7 +878,7 @@ fun InteractiveSolarMapPicker(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Toca para situar · Cono = FOV cámara",
+                text = strings.mapBottomHint,
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFD0D9E8)
             )
@@ -723,7 +930,6 @@ private fun MapLayerPillButton(
 @Composable
 private fun MapControlIconButton(
     onClick: () -> Unit,
-    contentDescription: String,
     testTag: String,
     content: @Composable () -> Unit
 ) {

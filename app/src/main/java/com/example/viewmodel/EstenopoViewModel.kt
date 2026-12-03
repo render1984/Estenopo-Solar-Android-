@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ActiveSimulatorSession
+import com.example.data.BackupRestoreManager
 import com.example.data.DeployedCameraEntity
 import com.example.data.EstenopoDatabase
 import com.example.data.EstenopoRepository
@@ -32,18 +34,28 @@ import com.example.domain.SolarEphemerisSummary
 import com.example.domain.SolarTrailCurve
 import com.example.domain.SunRaySample3D
 import com.example.domain.WindowClimateSummary
+import com.example.i18n.AppLanguage
+import com.example.i18n.DomainLocalizer
+import com.example.i18n.ExposureSeedLocalizer
+import com.example.i18n.OpticsLocalizer
+import com.example.i18n.ViewModelMessages
+import com.example.i18n.stringsFor
 import com.example.service.HistoricalWeatherService
 import com.example.service.LocationHelper
 import com.example.service.PdfBlueprintData
 import com.example.service.PdfReportGenerator
 import com.example.service.PhotoExifHelper
 import com.example.service.PickupReminderScheduler
+import com.example.service.PlaceSearchResult
+import com.example.service.PlaceSearchService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -94,6 +106,11 @@ data class EstenopoUiState(
     val climateError: String? = null,
     val selectedExposureCategory: String = "Todos",
     val exposureSearchQuery: String = "",
+    val placeSearchQuery: String = "",
+    val placeSearchResults: List<PlaceSearchResult> = emptyList(),
+    val isSearchingPlaces: Boolean = false,
+    val placeSearchNoResults: Boolean = false,
+    val selectedMapDeploymentId: Int? = null,
     val snackbarMessage: String? = null
 )
 
@@ -109,6 +126,9 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
 
     val isDarkTheme: StateFlow<Boolean> = repository.isDarkTheme
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val appLanguage: StateFlow<AppLanguage> = repository.appLanguage
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppLanguage.SYSTEM)
 
     val googleMapsApiKey: StateFlow<String> = repository.googleMapsApiKey
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -128,9 +148,15 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
     private var recalcJob: Job? = null
     private var photoRecalcJob: Job? = null
     private var climateJob: Job? = null
+    private var sessionSaveJob: Job? = null
+    private var placeSearchJob: Job? = null
+    private var persistSessionEnabled = false
     private val climatologyCache = mutableMapOf<String, LocationClimatology>()
     private var cachedArcsKey: DomeArcsCacheKey? = null
     private var cachedDomeArcs: List<SolarDomeArc3D> = emptyList()
+    private var lastResolvedLanguage: AppLanguage = AppLanguage.resolve(AppLanguage.SYSTEM)
+
+    private fun activeLang(): AppLanguage = lastResolvedLanguage
 
     init {
         val s = _uiState.value
@@ -139,10 +165,42 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             location = s.location,
             window = s.window,
             atmosphere = s.atmosphere,
-            horizonProfile = s.horizonProfile
+            horizonProfile = s.horizonProfile,
+            languageOverride = lastResolvedLanguage
         )
         viewModelScope.launch {
             repository.ensureSeeded()
+            val restored = repository.readActiveSessionOnce()
+            persistSessionEnabled = true
+            if (restored != null) {
+                recalculateAll(
+                    config = restored.cameraConfig,
+                    location = restored.location,
+                    window = restored.window,
+                    atmosphere = restored.atmosphere,
+                    horizonProfile = restored.horizonProfile,
+                    languageOverride = lastResolvedLanguage
+                )
+            }
+        }
+        viewModelScope.launch {
+            repository.appLanguage
+                .distinctUntilChanged()
+                .collect { selected ->
+                    val resolved = AppLanguage.resolve(selected)
+                    if (resolved != lastResolvedLanguage) {
+                        lastResolvedLanguage = resolved
+                        val cur = _uiState.value
+                        recalculateAll(
+                            config = cur.cameraConfig,
+                            location = cur.location,
+                            window = cur.window,
+                            atmosphere = cur.atmosphere,
+                            horizonProfile = cur.horizonProfile,
+                            languageOverride = resolved
+                        )
+                    }
+                }
         }
     }
 
@@ -156,21 +214,40 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setAppLanguage(language: AppLanguage) {
+        val resolved = AppLanguage.resolve(language)
+        lastResolvedLanguage = resolved
+        val cur = _uiState.value
+        recalculateAll(
+            config = cur.cameraConfig,
+            location = cur.location,
+            window = cur.window,
+            atmosphere = cur.atmosphere,
+            horizonProfile = cur.horizonProfile,
+            languageOverride = resolved
+        )
+        viewModelScope.launch {
+            repository.setAppLanguage(language)
+        }
+    }
+
     fun saveGoogleMapsApiKey(apiKey: String) {
         val cleaned = apiKey.trim()
+        val lang = activeLang()
         viewModelScope.launch {
             repository.setGoogleMapsApiKey(cleaned)
             postSnackbar(
-                if (cleaned.isNotEmpty()) "API Key de Google Maps guardada"
-                else "API Key de Google Maps eliminada"
+                if (cleaned.isNotEmpty()) ViewModelMessages.mapsKeySaved(lang)
+                else ViewModelMessages.mapsKeyRemoved(lang)
             )
         }
     }
 
     fun clearGoogleMapsApiKey() {
+        val lang = activeLang()
         viewModelScope.launch {
             repository.setGoogleMapsApiKey("")
-            postSnackbar("API Key de Google Maps eliminada")
+            postSnackbar(ViewModelMessages.mapsKeyRemoved(lang))
         }
     }
 
@@ -206,7 +283,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             cylinderPaperHeightMm = heightMm
         )
         recalculateAll(updated, current.location, current.window, current.atmosphere, current.horizonProfile)
-        postSnackbar("Corte aplicado: $label (${widthMm.toInt()}×${heightMm.toInt()} mm)")
+        postSnackbar(ViewModelMessages.cutApplied(activeLang(), label, widthMm.toInt(), heightMm.toInt()))
     }
 
     fun updateAtmosphere(transform: (AtmosphereSettings) -> AtmosphereSettings) {
@@ -230,7 +307,9 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val gridKey = HistoricalWeatherService.gridKeyFor(current.location.latitude, current.location.longitude)
         val cached = climatologyCache[gridKey]
         if (cached != null) {
-            val summary = HistoricalWeatherService.summarizeWindow(cached, current.window)
+            val lang = activeLang()
+            val rawSummary = HistoricalWeatherService.summarizeWindow(cached, current.window)
+            val summary = DomainLocalizer.localizeClimateSummary(rawSummary, cached, lang)
             val updatedAtm = current.atmosphere.copy(
                 cloudyWeather = true,
                 useHistoricalClimate = true,
@@ -246,7 +325,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             recalculateAll(current.cameraConfig, current.location, current.window, updatedAtm, current.horizonProfile)
-            postSnackbar("Nubosidad ERA5 aplicada: ${summary.meanCloudCoverPercent}% media")
+            postSnackbar(ViewModelMessages.era5Applied(lang, summary.meanCloudCoverPercent))
             return
         }
         fetchClimateForLocation(current.location.latitude, current.location.longitude, showSuccessSnackbar = true)
@@ -263,13 +342,15 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             val result = withContext(Dispatchers.IO) {
                 HistoricalWeatherService.fetchHistoricalClimatology(latitude, longitude)
             }
+            val lang = activeLang()
             result.fold(
                 onSuccess = { clim ->
                     climatologyCache[clim.gridKey] = clim
                     val latest = _uiState.value
                     val currentGridKey = HistoricalWeatherService.gridKeyFor(latest.location.latitude, latest.location.longitude)
                     if (currentGridKey == clim.gridKey) {
-                        val summary = HistoricalWeatherService.summarizeWindow(clim, latest.window)
+                        val rawSummary = HistoricalWeatherService.summarizeWindow(clim, latest.window)
+                        val summary = DomainLocalizer.localizeClimateSummary(rawSummary, clim, lang)
                         val updatedAtm = latest.atmosphere.copy(
                             cloudyWeather = true,
                             useHistoricalClimate = true,
@@ -286,7 +367,11 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                         }
                         recalculateAll(latest.cameraConfig, latest.location, latest.window, updatedAtm, latest.horizonProfile)
                         if (showSuccessSnackbar) {
-                            postSnackbar("Climatología ERA5 (${clim.startYear}–${clim.endYear}): ${summary.meanCloudCoverPercent}% nubes")
+                            postSnackbar(
+                                ViewModelMessages.era5Downloaded(
+                                    lang, clim.startYear, clim.endYear, summary.meanCloudCoverPercent
+                                )
+                            )
                         }
                     } else {
                         _uiState.update { it.copy(isLoadingClimate = false) }
@@ -296,7 +381,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                     _uiState.update {
                         it.copy(
                             isLoadingClimate = false,
-                            climateError = "No se pudieron descargar datos meteorológicos (${error.message ?: "sin conexión"})"
+                            climateError = ViewModelMessages.climateError(lang, error.message)
                         )
                     }
                 }
@@ -342,7 +427,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val rayleigh = _uiState.value.metrics.rayleighPinholeMm
         val rounded = round(rayleigh * 100.0) / 100.0
         updateCameraConfig { it.copy(pinholeDiameterMm = rounded) }
-        postSnackbar("Estenopo ajustado al óptimo de Rayleigh (${"%.2f".format(rounded)} mm)")
+        postSnackbar(ViewModelMessages.rayleighApplied(activeLang(), "%.2f".format(rounded)))
     }
 
     fun applyOptimalBoxFocalLength() {
@@ -360,13 +445,19 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                 pinholeDiameterMm = rayleigh
             )
         }
-        postSnackbar("Focal óptima aplicada: ${roundedFocal.toInt()} mm (estenopo ${"%.2f".format(rayleigh)} mm)")
+        postSnackbar(ViewModelMessages.optimalFocalApplied(activeLang(), roundedFocal.toInt(), "%.2f".format(rayleigh)))
     }
 
-    fun updateLocation(latitude: Double, longitude: Double, autoOrient: Boolean = false) {
+    fun updateLocation(
+        latitude: Double,
+        longitude: Double,
+        autoOrient: Boolean = false,
+        customLabel: String? = null
+    ) {
         val clampedLat = latitude.coerceIn(-85.0, 85.0)
         val clampedLon = longitude.coerceIn(-180.0, 180.0)
-        val resolvedLabel = "${"%.4f".format(clampedLat)}°, ${"%.4f".format(clampedLon)}°"
+        val resolvedLabel = customLabel?.takeIf { it.isNotBlank() }
+            ?: "${"%.4f".format(clampedLat)}°, ${"%.4f".format(clampedLon)}°"
         val newLocation = GeoLocation(clampedLat, clampedLon, resolvedLabel)
         val ephem = SolarAstronomyEngine.computeEphemerisSummary(clampedLat)
         val current = _uiState.value
@@ -387,7 +478,92 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         } else {
             current.window
         }
+        _uiState.update { it.copy(selectedMapDeploymentId = null) }
         recalculateAll(newConfig, newLocation, newWindow, current.atmosphere, current.horizonProfile)
+    }
+
+    fun updatePlaceSearchQuery(query: String) {
+        _uiState.update {
+            it.copy(
+                placeSearchQuery = query,
+                placeSearchNoResults = false,
+                placeSearchResults = if (query.isBlank()) emptyList() else it.placeSearchResults
+            )
+        }
+    }
+
+    fun clearPlaceSearch() {
+        placeSearchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                placeSearchQuery = "",
+                placeSearchResults = emptyList(),
+                isSearchingPlaces = false,
+                placeSearchNoResults = false
+            )
+        }
+    }
+
+    fun searchPlaces(rawQuery: String = _uiState.value.placeSearchQuery) {
+        val query = rawQuery.trim()
+        if (query.length < 2) {
+            _uiState.update { it.copy(placeSearchResults = emptyList(), placeSearchNoResults = false) }
+            return
+        }
+        placeSearchJob?.cancel()
+        _uiState.update { it.copy(isSearchingPlaces = true, placeSearchNoResults = false) }
+        placeSearchJob = viewModelScope.launch {
+            val lang = activeLang()
+            val result = PlaceSearchService.searchPlaces(getApplication(), query, lang)
+            result.fold(
+                onSuccess = { list ->
+                    _uiState.update {
+                        it.copy(
+                            placeSearchResults = list,
+                            isSearchingPlaces = false,
+                            placeSearchNoResults = list.isEmpty()
+                        )
+                    }
+                },
+                onFailure = {
+                    _uiState.update { it.copy(isSearchingPlaces = false, placeSearchResults = emptyList()) }
+                    postSnackbar(ViewModelMessages.placeSearchError(lang))
+                }
+            )
+        }
+    }
+
+    fun selectPlaceSearchResult(place: PlaceSearchResult) {
+        val shortLabel = place.displayName
+            .split(",")
+            .take(2)
+            .joinToString(",")
+            .trim()
+            .take(48)
+        _uiState.update {
+            it.copy(
+                placeSearchQuery = shortLabel,
+                placeSearchResults = emptyList(),
+                placeSearchNoResults = false
+            )
+        }
+        updateLocation(place.latitude, place.longitude, autoOrient = false, customLabel = shortLabel)
+    }
+
+    fun selectMapDeployment(deploymentId: Int?) {
+        _uiState.update { it.copy(selectedMapDeploymentId = deploymentId) }
+    }
+
+    fun openFieldCameraOnMap(dep: DeployedCameraEntity) {
+        val loc = GeoLocation(dep.latitude, dep.longitude, dep.locationLabel)
+        val current = _uiState.value
+        _uiState.update {
+            it.copy(
+                selectedMapDeploymentId = dep.id,
+                activeTab = AppTab.MAP
+            )
+        }
+        recalculateAll(current.cameraConfig, loc, current.window, current.atmosphere, current.horizonProfile)
     }
 
     fun autoOrientCameraForLocation() {
@@ -399,7 +575,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         )
         recalculateAll(updated, current.location, current.window, current.atmosphere, current.horizonProfile)
         postSnackbar(
-            "Orientada hacia ${if (ephem.isNorthernHemisphere) "Sur (180°)" else "Norte (0°)"}, inclinación ${ephem.recommendedTiltDeg.toInt()}°"
+            ViewModelMessages.autoOriented(activeLang(), ephem.isNorthernHemisphere, ephem.recommendedTiltDeg.toInt())
         )
     }
 
@@ -409,20 +585,21 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             val coords = withContext(Dispatchers.IO) {
                 LocationHelper.fetchCurrentCoordinates(getApplication())
             }
+            val lang = activeLang()
             if (coords != null) {
                 val (lat, lon) = coords
                 updateLocation(latitude = lat, longitude = lon, autoOrient = true)
                 _uiState.update {
                     it.copy(
                         isLocatingGps = false,
-                        gpsStatusMessage = "GPS actualizado y cámara orientada automáticamente"
+                        gpsStatusMessage = ViewModelMessages.gpsUpdated(lang)
                     )
                 }
             } else {
                 _uiState.update {
                     it.copy(
                         isLocatingGps = false,
-                        gpsStatusMessage = "Sin señal GPS activa. Toca cualquier punto del mapa o introduce coordenadas."
+                        gpsStatusMessage = ViewModelMessages.gpsUnavailable(lang)
                     )
                 }
             }
@@ -433,7 +610,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 isLocatingGps = false,
-                gpsStatusMessage = "Permiso de ubicación denegado. Toca directamente en el mapa."
+                gpsStatusMessage = ViewModelMessages.gpsDenied(activeLang())
             )
         }
     }
@@ -480,7 +657,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
 
     fun setWindowYear(year: Int) {
         val current = _uiState.value
-        val updated = current.window.copy(year = year.coerceIn(2025, 2030))
+        val updated = current.window.copy(year = year.coerceIn(2020, 2040))
         recalculateAll(current.cameraConfig, current.location, updated, current.atmosphere, current.horizonProfile)
     }
 
@@ -496,6 +673,9 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
 
     fun applyExposurePresetToSimulator(preset: ExposurePresetEntity) {
         val current = _uiState.value
+        val lang = activeLang()
+        val strings = stringsFor(lang)
+        val localized = ExposureSeedLocalizer.localize(preset, lang, strings)
         val windowType = try {
             AstronomicalWindowType.valueOf(preset.windowTypeName)
         } catch (_: Exception) {
@@ -506,7 +686,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                 type = AstronomicalWindowType.CUSTOM,
                 startDayOfYear = preset.startDayOfYear,
                 endDayOfYear = preset.endDayOfYear,
-                customLabel = preset.title
+                customLabel = localized.title
             )
         } else {
             SolarAstronomyEngine.buildWindowForType(
@@ -521,7 +701,9 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             preset.recommendedPaper.contains("Ilford", ignoreCase = true) -> PaperType.ILFORD_MG_RC
             preset.recommendedPaper.contains("Adox", ignoreCase = true) -> PaperType.ADOX_MCC
             preset.recommendedPaper.contains("Kentmere", ignoreCase = true) -> PaperType.KENTMERE_VC
-            preset.recommendedPaper.contains("Película", ignoreCase = true) -> PaperType.FILM_BW_100
+            preset.recommendedPaper.contains("Película", ignoreCase = true) ||
+                preset.recommendedPaper.contains("Film", ignoreCase = true) ||
+                preset.recommendedPaper.contains("Película", ignoreCase = true) -> PaperType.FILM_BW_100
             else -> current.cameraConfig.paperType
         }
 
@@ -530,7 +712,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 activeTab = AppTab.SIMULATOR,
-                snackbarMessage = "Aplicado: ${preset.title}"
+                snackbarMessage = ViewModelMessages.presetApplied(lang, localized.title)
             )
         }
     }
@@ -552,6 +734,8 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         paper: String,
         notes: String
     ) {
+        val lang = activeLang()
+        val strings = stringsFor(lang)
         viewModelScope.launch {
             val days = if (endDay >= startDay) (endDay - startDay) + 1 else (365 - startDay) + endDay + 1
             val entity = ExposurePresetEntity(
@@ -560,22 +744,23 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                 windowTypeName = AstronomicalWindowType.CUSTOM.name,
                 startDayOfYear = startDay,
                 endDayOfYear = endDay,
-                durationLabel = "$days días (${SolarAstronomyEngine.formatDayOfYear(startDay)} – ${SolarAstronomyEngine.formatDayOfYear(endDay)})",
+                durationLabel = "$days ${strings.daysUnit} (${DomainLocalizer.formatDayOfYear(startDay, lang)} – ${DomainLocalizer.formatDayOfYear(endDay, lang)})",
                 idealFStopRange = idealFStop.ifBlank { "f/180 – f/240" },
                 recommendedPaper = paper,
-                climateNote = "Configuración personalizada",
-                description = notes.ifBlank { "Ventana de exposición creada por el usuario." },
+                climateNote = ViewModelMessages.customClimateNote(lang),
+                description = notes.ifBlank { ViewModelMessages.customDefaultDesc(lang) },
                 isCustom = true
             )
             repository.insertCustomExposure(entity)
-            postSnackbar("Exposición guardada")
+            postSnackbar(ViewModelMessages.exposureSaved(lang))
         }
     }
 
     fun deleteCustomExposure(id: Int) {
+        val lang = activeLang()
         viewModelScope.launch {
             repository.deleteCustomExposure(id)
-            postSnackbar("Registro eliminado")
+            postSnackbar(ViewModelMessages.recordDeleted(lang))
         }
     }
 
@@ -583,10 +768,11 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val cfg = state.cameraConfig
         val loc = state.location
+        val lang = activeLang()
         viewModelScope.launch {
             repository.saveCamera(
                 SavedCameraEntity(
-                    name = customName.trim().ifBlank { cfg.name },
+                    name = customName.trim().ifBlank { DomainLocalizer.containerPresetName(cfg.presetId, cfg.name, lang) },
                     geometryName = cfg.geometry.name,
                     diameterOrDepthMm = cfg.diameterOrDepthMm,
                     widthMm = cfg.widthMm,
@@ -601,7 +787,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                     locationLabel = loc.label
                 )
             )
-            postSnackbar("Perfil de cámara guardado")
+            postSnackbar(ViewModelMessages.profileSaved(lang))
         }
     }
 
@@ -632,13 +818,14 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val loc = GeoLocation(saved.latitude, saved.longitude, saved.locationLabel)
         val current = _uiState.value
         recalculateAll(config, loc, current.window, current.atmosphere, current.horizonProfile)
-        postSnackbar("Perfil cargado: ${saved.name}")
+        postSnackbar(ViewModelMessages.profileLoaded(activeLang(), saved.name))
     }
 
     fun deleteSavedCamera(id: Int) {
+        val lang = activeLang()
         viewModelScope.launch {
             repository.deleteSavedCamera(id)
-            postSnackbar("Perfil eliminado")
+            postSnackbar(ViewModelMessages.profileDeleted(lang))
         }
     }
 
@@ -646,14 +833,17 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         spotName: String,
         durationDays: Int,
         scheduleReminder: Boolean,
-        notes: String
+        notes: String,
+        spotPhotoUri: String = ""
     ) {
         val state = _uiState.value
         val cfg = state.cameraConfig
         val loc = state.location
         val now = System.currentTimeMillis()
         val pickupAt = now + durationDays.coerceAtLeast(1) * 86_400_000L
-        val cleanName = spotName.trim().ifBlank { "${cfg.name} (${loc.label})" }
+        val lang = activeLang()
+        val localizedCamName = DomainLocalizer.containerPresetName(cfg.presetId, cfg.name, lang)
+        val cleanName = spotName.trim().ifBlank { "$localizedCamName (${loc.label})" }
 
         viewModelScope.launch {
             val rowId = repository.insertDeployment(
@@ -675,7 +865,8 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                     pickupAtMillis = pickupAt,
                     reminderEnabled = scheduleReminder,
                     isCollected = false,
-                    notes = notes.trim()
+                    notes = notes.trim(),
+                    spotPhotoUri = spotPhotoUri.trim()
                 )
             )
             if (scheduleReminder) {
@@ -687,10 +878,15 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                     pickupAtMillis = pickupAt
                 )
             }
-            postSnackbar(
-                if (scheduleReminder) "Instalación registrada con aviso en $durationDays días"
-                else "Instalación registrada en campo"
-            )
+            postSnackbar(ViewModelMessages.deploymentRegistered(lang, scheduleReminder, durationDays))
+        }
+    }
+
+    fun updateDeploymentDetails(id: Int, notes: String, spotPhotoUri: String) {
+        val lang = activeLang()
+        viewModelScope.launch {
+            repository.updateDeploymentDetails(id, notes.trim(), spotPhotoUri.trim())
+            postSnackbar(ViewModelMessages.deploymentUpdated(lang))
         }
     }
 
@@ -721,37 +917,56 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val loc = GeoLocation(dep.latitude, dep.longitude, dep.locationLabel)
         val current = _uiState.value
         recalculateAll(config, loc, current.window, current.atmosphere, current.horizonProfile)
-        _uiState.update { it.copy(activeTab = AppTab.SIMULATOR, snackbarMessage = "Cargada: ${dep.name}") }
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.SIMULATOR,
+                snackbarMessage = ViewModelMessages.deploymentLoaded(activeLang(), dep.name)
+            )
+        }
     }
 
     fun setDeploymentCollected(id: Int, collected: Boolean) {
+        val lang = activeLang()
         viewModelScope.launch {
             repository.setDeploymentCollected(id, collected)
             if (collected) {
                 PickupReminderScheduler.cancelReminder(getApplication(), id)
+            } else {
+                val dep = repository.getDeploymentById(id)
+                if (dep != null && dep.reminderEnabled && dep.pickupAtMillis > System.currentTimeMillis()) {
+                    PickupReminderScheduler.schedulePickupReminder(
+                        context = getApplication(),
+                        deploymentId = dep.id,
+                        cameraName = dep.name,
+                        locationLabel = dep.locationLabel,
+                        pickupAtMillis = dep.pickupAtMillis
+                    )
+                }
             }
-            postSnackbar(if (collected) "Cámara marcada como recogida" else "Cámara reactivada en campo")
+            postSnackbar(ViewModelMessages.deploymentCollectedChanged(lang, collected))
         }
     }
 
     fun deleteDeployment(id: Int) {
+        val lang = activeLang()
         viewModelScope.launch {
             PickupReminderScheduler.cancelReminder(getApplication(), id)
             repository.deleteDeployment(id)
-            postSnackbar("Registro en campo eliminado")
+            _uiState.update {
+                if (it.selectedMapDeploymentId == id) it.copy(selectedMapDeploymentId = null) else it
+            }
+            postSnackbar(ViewModelMessages.deploymentDeleted(lang))
         }
     }
 
     fun exportPdfToUri(uri: Uri) {
+        val lang = activeLang()
         viewModelScope.launch {
             val data = buildPdfData()
             val ok = withContext(Dispatchers.IO) {
                 PdfReportGenerator.writePdfToUri(getApplication(), uri, data)
             }
-            postSnackbar(
-                if (ok) "Ficha técnica PDF guardada"
-                else "No se pudo guardar el PDF"
-            )
+            postSnackbar(ViewModelMessages.pdfSavedResult(lang, ok))
         }
     }
 
@@ -772,13 +987,15 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             ephemeris = s.ephemeris,
             curves = s.curves,
             coverage = s.coverage,
-            horizonProfile = s.horizonProfile
+            horizonProfile = s.horizonProfile,
+            language = activeLang()
         )
     }
 
     fun createTempPhotoUri(): Uri = PhotoExifHelper.createCapturedPhotoUri(getApplication())
 
     fun loadPhotoWithExif(uri: Uri) {
+        val lang = activeLang()
         viewModelScope.launch {
             val meta = withContext(Dispatchers.IO) {
                 PhotoExifHelper.readExifMetadata(getApplication(), uri)
@@ -798,8 +1015,14 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(photoOverlay = updatedOverlay) }
             recomputePhotoOverlayGeometry(updatedOverlay)
 
-            val modelTag = meta.cameraMakeModel ?: "Foto cargada"
-            val focalTag = if (meta.isFocalEstimated) "~${meta.effectiveFocal35mm.toInt()} mm est." else "${meta.effectiveFocal35mm.toInt()} mm EXIF"
+            val modelTag = meta.cameraMakeModel ?: ViewModelMessages.photoLoadedTag(lang)
+            val estSuffix = stringsFor(lang).photoEstTag
+            val exifSuffix = stringsFor(lang).photoExifTag
+            val focalTag = if (meta.isFocalEstimated) {
+                "~${meta.effectiveFocal35mm.toInt()} mm $estSuffix"
+            } else {
+                "${meta.effectiveFocal35mm.toInt()} mm $exifSuffix"
+            }
             postSnackbar("$modelTag · $focalTag (FOV ${meta.photoFovHorizontalDeg.toInt()}°×${meta.photoFovVerticalDeg.toInt()}°)")
         }
     }
@@ -815,7 +1038,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val lat = meta.exifLatitude ?: return
         val lon = meta.exifLongitude ?: return
         updateLocation(lat, lon, autoOrient = false)
-        postSnackbar("Coordenadas GPS aplicadas desde el EXIF de la foto")
+        postSnackbar(ViewModelMessages.photoGpsApplied(activeLang()))
     }
 
     fun syncSimulatorToPhotoOrientation() {
@@ -824,7 +1047,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val az = ((overlay.overlayAzimuthDeg % 360.0) + 360.0) % 360.0
         val tilt = overlay.overlayTiltDeg.coerceIn(-20.0, 60.0)
         updateCameraConfig { it.copy(azimuthDeg = az, tiltDeg = tilt) }
-        postSnackbar("Orientación del simulador sincronizada con la foto (${az.toInt()}°, ${tilt.toInt()}°)")
+        postSnackbar(ViewModelMessages.photoOrientationSynced(activeLang(), az.toInt(), tilt.toInt()))
     }
 
     fun clearPhotoOverlay() {
@@ -836,6 +1059,98 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                 photoHorizonCurve = emptyList(),
                 photoPinholeOutline = emptyList()
             )
+        }
+    }
+
+    fun calibrateHorizonFromPhotoPoints(pointsUv: List<Pair<Float, Float>>) {
+        val s = _uiState.value
+        val meta = s.photoOverlay.metadata ?: return
+        if (pointsUv.isEmpty()) return
+        val (fovH, fovV) = PhotoExifHelper.computeRectilinearFov(
+            orientedWidthPx = meta.imageWidthPx,
+            orientedHeightPx = meta.imageHeightPx,
+            focal35mm = s.photoOverlay.activeFocal35mm
+        )
+        val calibrated = SolarAstronomyEngine.calibrateHorizonFromPhotoPoints(
+            pointsUv = pointsUv,
+            photoAzimuthDeg = s.photoOverlay.overlayAzimuthDeg,
+            photoTiltDeg = s.photoOverlay.overlayTiltDeg,
+            photoFovH = fovH,
+            photoFovV = fovV,
+            baseProfile = s.horizonProfile
+        )
+        val overlayWithGuide = s.photoOverlay.copy(showHorizonGuide = true)
+        _uiState.update { it.copy(photoOverlay = overlayWithGuide) }
+        recalculateAll(s.cameraConfig, s.location, s.window, s.atmosphere, calibrated)
+        postSnackbar(ViewModelMessages.horizonCalibratedFromPhoto(activeLang()))
+    }
+
+    fun exportBackupToUri(uri: Uri) {
+        val lang = activeLang()
+        val s = _uiState.value
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val session = ActiveSimulatorSession(
+                        cameraConfig = s.cameraConfig,
+                        location = s.location,
+                        window = s.window,
+                        atmosphere = s.atmosphere,
+                        horizonProfile = s.horizonProfile
+                    )
+                    val payload = repository.exportBackupPayload(session)
+                    val json = BackupRestoreManager.serializeBackup(payload)
+                    val out = getApplication<Application>().contentResolver.openOutputStream(uri)
+                        ?: error("Cannot open output stream")
+                    out.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    payload.savedCameras.size + payload.deployedCameras.size + payload.customExposures.size
+                }
+            }
+            res.fold(
+                onSuccess = { count -> postSnackbar(ViewModelMessages.backupExported(lang, count)) },
+                onFailure = { postSnackbar(ViewModelMessages.backupInvalid(lang)) }
+            )
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri) {
+        val lang = activeLang()
+        viewModelScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: return@runCatching null
+                    BackupRestoreManager.deserializeBackup(text)
+                }.getOrNull()
+            }
+            if (payload == null) {
+                postSnackbar(ViewModelMessages.backupInvalid(lang))
+                return@launch
+            }
+            val summary = repository.restoreBackupPayload(payload)
+            payload.activeSession?.let { restored ->
+                recalculateAll(
+                    config = restored.cameraConfig,
+                    location = restored.location,
+                    window = restored.window,
+                    atmosphere = restored.atmosphere,
+                    horizonProfile = restored.horizonProfile
+                )
+            }
+            val pendingReminders = repository.getPendingReminders()
+            pendingReminders.forEach { dep ->
+                PickupReminderScheduler.schedulePickupReminder(
+                    context = getApplication(),
+                    deploymentId = dep.id,
+                    cameraName = dep.name,
+                    locationLabel = dep.locationLabel,
+                    pickupAtMillis = dep.pickupAtMillis
+                )
+            }
+            val addedTotal = summary.savedAdded + summary.deployedAdded + summary.exposuresAdded
+            postSnackbar(ViewModelMessages.backupImported(lang, addedTotal))
         }
     }
 
@@ -881,7 +1196,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             orientedHeightPx = meta.imageHeightPx,
             focal35mm = overlay.activeFocal35mm
         )
-        val curves = SolarAstronomyEngine.simulateRectilinearPhotoTrails(
+        val rawCurves = SolarAstronomyEngine.simulateRectilinearPhotoTrails(
             photoAzimuthDeg = overlay.overlayAzimuthDeg,
             photoTiltDeg = overlay.overlayTiltDeg,
             photoFovH = fovH,
@@ -890,6 +1205,11 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             window = window,
             atmosphere = atmosphere,
             horizonProfile = horizonProfile
+        )
+        val curves = localizeTrailCurves(
+            curves = rawCurves,
+            isNorth = location.latitude >= 0.0,
+            language = activeLang()
         )
         val horizon = SolarAstronomyEngine.computeRectilinearHorizonCurve(
             photoAzimuthDeg = overlay.overlayAzimuthDeg,
@@ -909,6 +1229,21 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         return Triple(curves, horizon, outline)
     }
 
+    private fun localizeTrailCurves(
+        curves: List<SolarTrailCurve>,
+        isNorth: Boolean,
+        language: AppLanguage
+    ): List<SolarTrailCurve> {
+        val resolved = AppLanguage.resolve(language)
+        if (resolved == AppLanguage.ES) return curves
+        return curves.map { c ->
+            c.copy(
+                dateLabel = DomainLocalizer.formatDayOfYear(c.dayOfYear, resolved),
+                eventTag = DomainLocalizer.solarEventTag(c.dayOfYear, isNorth, resolved)
+            )
+        }
+    }
+
     fun clearSnackbar() {
         _uiState.update { it.copy(snackbarMessage = null) }
     }
@@ -922,15 +1257,27 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         location: GeoLocation,
         window: AstronomicalWindow,
         atmosphere: AtmosphereSettings,
-        horizonProfile: HorizonObstructionProfile
+        horizonProfile: HorizonObstructionProfile,
+        languageOverride: AppLanguage? = null
     ) {
-        val metrics = PinholeOpticsEngine.computeMetrics(config)
-        val ephemeris = SolarAstronomyEngine.computeEphemerisSummary(location.latitude)
+        val lang = AppLanguage.resolve(languageOverride ?: activeLang())
+        val rawMetrics = PinholeOpticsEngine.computeMetrics(config)
+        val metrics = OpticsLocalizer.localizeMetrics(config, rawMetrics, lang)
+        val rawEphemeris = SolarAstronomyEngine.computeEphemerisSummary(location.latitude)
+        val ephemeris = rawEphemeris.copy(
+            hemisphereLabel = DomainLocalizer.hemisphereLabel(rawEphemeris.isNorthernHemisphere, lang)
+        )
 
         val gridKey = HistoricalWeatherService.gridKeyFor(location.latitude, location.longitude)
         val cachedClim = climatologyCache[gridKey]
             ?: _uiState.value.climatology?.takeIf { it.gridKey == gridKey }
-        val summary = cachedClim?.let { HistoricalWeatherService.summarizeWindow(it, window) }
+        val summary = cachedClim?.let {
+            DomainLocalizer.localizeClimateSummary(
+                HistoricalWeatherService.summarizeWindow(it, window),
+                it,
+                lang
+            )
+        }
 
         val effectiveAtmosphere = if (atmosphere.useHistoricalClimate && cachedClim != null && summary != null) {
             atmosphere.copy(
@@ -965,6 +1312,22 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             fetchClimateForLocation(location.latitude, location.longitude, showSuccessSnackbar = false)
         }
 
+        if (persistSessionEnabled) {
+            sessionSaveJob?.cancel()
+            sessionSaveJob = viewModelScope.launch {
+                delay(400L)
+                repository.saveActiveSession(
+                    ActiveSimulatorSession(
+                        cameraConfig = config,
+                        location = location,
+                        window = window,
+                        atmosphere = effectiveAtmosphere,
+                        horizonProfile = horizonProfile
+                    )
+                )
+            }
+        }
+
         val currentDay = _uiState.value.sunRayDayOfYear
         val currentHour = _uiState.value.sunRayHour
         val sunRayEnabled = _uiState.value.sunRayEnabled
@@ -973,7 +1336,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         recalcJob?.cancel()
         recalcJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
-                val (curves, coverage) = SolarAstronomyEngine.simulateSunTrails(
+                val (rawCurves, rawCoverage) = SolarAstronomyEngine.simulateSunTrails(
                     config = config,
                     metrics = metrics,
                     location = location,
@@ -981,6 +1344,8 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
                     atmosphere = effectiveAtmosphere,
                     horizonProfile = horizonProfile
                 )
+                val curves = localizeTrailCurves(rawCurves, ephemeris.isNorthernHemisphere, lang)
+                val coverage = OpticsLocalizer.localizeCoverage(rawCoverage, ephemeris.isNorthernHemisphere, lang)
 
                 val arcsKey = DomeArcsCacheKey(location, window, effectiveAtmosphere, horizonProfile)
                 val domeArcs3D = if (arcsKey == cachedArcsKey && cachedDomeArcs.isNotEmpty()) {

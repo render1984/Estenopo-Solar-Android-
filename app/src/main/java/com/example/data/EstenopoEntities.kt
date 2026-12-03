@@ -7,7 +7,7 @@ import androidx.room.PrimaryKey
 data class ExposurePresetEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val title: String,
-    val category: String, // "Solsticios y Equinoccios", "Solarigrafía", "Papel Fotográfico", "Larga Exposición Diurna"
+    val category: String, // "Solsticios y Equinoccios", "Solarigrafía", "Larga Exposición Diurna"
     val windowTypeName: String,
     val startDayOfYear: Int,
     val endDayOfYear: Int,
@@ -58,5 +58,6 @@ data class DeployedCameraEntity(
     val pickupAtMillis: Long,
     val reminderEnabled: Boolean = true,
     val isCollected: Boolean = false,
-    val notes: String = ""
+    val notes: String = "",
+    val spotPhotoUri: String = ""
 )
