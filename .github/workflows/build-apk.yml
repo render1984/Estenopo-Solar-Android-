@@ -72,16 +72,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view latest-apk >/dev/null 2>&1; then
-            gh release delete-asset latest-apk EstenopoSolar-debug.apk -y >/dev/null 2>&1 || true
-            gh release upload latest-apk EstenopoSolar.apk --clobber
-            gh release edit latest-apk --notes "Último APK compilado desde ${{ github.ref_name }} (${{ github.sha }})."
-          else
-            gh release create latest-apk EstenopoSolar.apk \
-              --target "${{ github.sha }}" \
-              --title "Estenopo Solar — Último APK" \
-              --notes "APK compilado automáticamente desde GitHub Actions (${{ github.sha }})."
-          fi
+          gh release delete latest-apk -y >/dev/null 2>&1 || true
+          gh api --method DELETE "repos/${{ github.repository }}/git/refs/tags/latest-apk" >/dev/null 2>&1 || true
+          gh release create latest-apk EstenopoSolar.apk \
+            --target "${{ github.sha }}" \
+            --title "Estenopo Solar — Último APK (#${{ github.run_number }})" \
+            --notes "Último APK compilado automáticamente desde \`${{ github.ref_name }}\` (${{ github.sha }})."
 
       - name: Write APK download summary
         run: |
