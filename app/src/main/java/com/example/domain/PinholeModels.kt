@@ -362,6 +362,8 @@ data class CameraConfig(
     val widthMm: Double = 66.0,
     val heightMm: Double = 115.0,
     val paperArcDegrees: Double = 280.0,
+    val cylinderPaperHeightMm: Double? = null,
+    val targetSheet: StandardDarkroomSheet = StandardDarkroomSheet.SHEET_13X18,
     val pinholeDiameterMm: Double = 0.36,
     val pinholeVerticalOffsetMm: Double = 0.0,
     val azimuthDeg: Double = 180.0,
@@ -562,4 +564,38 @@ data class WindowClimateSummary(
     val monthlyStats: List<MonthlyClimateStat>,
     val climateClassification: String,
     val solargraphyAdvice: String
+)
+
+enum class StandardDarkroomSheet(
+    val label: String,
+    val widthMm: Double,
+    val heightMm: Double
+) {
+    SHEET_13X18("13×18 cm", 130.0, 180.0),
+    SHEET_5X7("5×7\" (12,7×17,8)", 127.0, 178.0),
+    SHEET_10X15("10×15 cm", 102.0, 152.0),
+    SHEET_18X24("18×24 cm", 180.0, 240.0),
+    SHEET_20X25("20×25 cm", 203.0, 254.0)
+}
+
+data class SheetPackingResult(
+    val sheet: StandardDarkroomSheet,
+    val pieceWidthMm: Double,
+    val pieceHeightMm: Double,
+    val rotatedPieces: Boolean,
+    val cols: Int,
+    val rows: Int,
+    val piecesPerSheet: Int,
+    val utilizationPercent: Int,
+    val wastePercent: Int,
+    val offcutDescription: String
+)
+
+data class CylinderPaperCutPreset(
+    val id: String,
+    val title: String,
+    val widthMm: Double,
+    val heightMm: Double,
+    val fovHorizontalDeg: Int,
+    val note: String
 )

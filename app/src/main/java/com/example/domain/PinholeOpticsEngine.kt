@@ -3,6 +3,7 @@ package com.example.domain
 import kotlin.math.PI
 import kotlin.math.atan
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -39,13 +40,13 @@ object PinholeOpticsEngine {
         val maxDim = maxOf(widthMm, heightMm)
         val minDim = minOf(widthMm, heightMm)
         return when {
-            minDim <= 36 && maxDim <= 40 -> "Tira película 35 mm o recorte 5×7\""
-            minDim <= 102 && maxDim <= 127 -> "Papel 4×5\" (10.2 × 12.7 cm)"
-            minDim <= 105 && maxDim <= 152 -> "Papel 10×15 cm (4×6\")"
-            minDim <= 127 && maxDim <= 178 -> "Papel 13×18 cm (5×7\")"
-            minDim <= 180 && maxDim <= 240 -> "Papel 18×24 cm (recortar a medida)"
-            minDim <= 203 && maxDim <= 254 -> "Papel 8×10\" (20.3 × 25.4 cm)"
-            else -> "Papel 24×30 cm o rollo fotográfico"
+            minDim <= 36 && maxDim <= 40 -> "Tira 35 mm / recorte 13×18"
+            minDim <= 102 && maxDim <= 127 -> "4×5\" (102×127 mm)"
+            minDim <= 105 && maxDim <= 152 -> "10×15 cm (102×152 mm)"
+            minDim <= 130 && maxDim <= 180 -> "13×18 cm (130×180 mm)"
+            minDim <= 180 && maxDim <= 240 -> "18×24 cm (180×240 mm)"
+            minDim <= 203 && maxDim <= 254 -> "8×10\" (203×254 mm)"
+            else -> "24×30 cm o rollo"
         }
     }
 
@@ -67,17 +68,18 @@ object PinholeOpticsEngine {
         var warning: String? = null
 
         if (config.geometry == ContainerGeometry.CYLINDER) {
-            val radius = focalLength / 2.0
             val arcDeg = config.paperArcDegrees.coerceIn(120.0, 320.0)
             // Leave ~10 mm rim clearance top + bottom inside beverage can
             val rimClearance = if (config.heightMm > 60.0) 10.0 else 4.0
+            val maxContainerPaperHeight = (config.heightMm - rimClearance).coerceAtLeast(20.0)
             optimalPaperWidth = (PI * focalLength * (arcDeg / 360.0))
-            optimalPaperHeight = (config.heightMm - rimClearance).coerceAtLeast(20.0)
+            optimalPaperHeight = (config.cylinderPaperHeightMm ?: maxContainerPaperHeight)
+                .coerceIn(20.0, maxContainerPaperHeight)
 
             // For a cylindrical pinhole camera, optimal focal distance equals cylinder diameter.
             // To keep both solstices comfortably framed with standard ~115-168 mm height,
             // ideal diameter is ~0.45x to 0.65x the can height.
-            optimalFocalLength = (optimalPaperHeight * 0.62).coerceIn(50.0, 120.0)
+            optimalFocalLength = (maxContainerPaperHeight * 0.62).coerceIn(50.0, 120.0)
             optimalFocalNote = "En cilindro la focal equivale al diámetro (${focalLength.roundToInt()} mm). Ideal para esta altura: ${optimalFocalLength.roundToInt()} mm."
 
             // Inscribed angle theorem: central arc angle = 2 * horizontal FOV half-angle => total FOV = arcDeg / 2
@@ -141,6 +143,17 @@ object PinholeOpticsEngine {
         val overcastReciprocity = applyReciprocity(baseSunny16Sec * 8.0, p)
         val goldenHourReciprocity = applyReciprocity(baseSunny16Sec * 32.0, p)
 
+        val sheetPack = calculateSheetPacking(
+            sheet = config.targetSheet,
+            cutWidthMm = optimalPaperWidth,
+            cutHeightMm = optimalPaperHeight
+        )
+        val commercialFormatSummary = if (sheetPack.piecesPerSheet > 0) {
+            "${config.targetSheet.label} · ${sheetPack.piecesPerSheet} ${if (sheetPack.piecesPerSheet == 1) "ud" else "uds"} (${sheetPack.utilizationPercent}%)"
+        } else {
+            "No cabe en ${config.targetSheet.label} → ${recommendStandardPaper(optimalPaperWidth, optimalPaperHeight)}"
+        }
+
         return OpticsMetrics(
             focalLengthMm = focalLength,
             optimalFocalLengthMm = optimalFocalLength,
@@ -153,7 +166,7 @@ object PinholeOpticsEngine {
             verticalFovDeg = verticalFovDeg,
             optimalPaperWidthMm = optimalPaperWidth,
             optimalPaperHeightMm = optimalPaperHeight,
-            nearestStandardPaper = recommendStandardPaper(optimalPaperWidth, optimalPaperHeight),
+            nearestStandardPaper = commercialFormatSummary,
             circleOfIlluminationMm = circleOfIllumination,
             edgeIlluminationPercent = edgeIlluminationPercent,
             blurCircleMm = blurCircleMm,
@@ -186,5 +199,152 @@ object PinholeOpticsEngine {
         }
         val hours = minutes / 60.0
         return "${"%.1f".format(hours)} h"
+    }
+
+    fun calculateSheetPacking(
+        sheet: StandardDarkroomSheet,
+        cutWidthMm: Double,
+        cutHeightMm: Double
+    ): SheetPackingResult {
+        val w = cutWidthMm.coerceAtLeast(5.0)
+        val h = cutHeightMm.coerceAtLeast(5.0)
+        val sw = sheet.widthMm
+        val sh = sheet.heightMm
+
+        val colsNormal = floor((sw + 0.5) / w).toInt().coerceAtLeast(0)
+        val rowsNormal = floor((sh + 0.5) / h).toInt().coerceAtLeast(0)
+        val countNormal = colsNormal * rowsNormal
+
+        val colsRotated = floor((sw + 0.5) / h).toInt().coerceAtLeast(0)
+        val rowsRotated = floor((sh + 0.5) / w).toInt().coerceAtLeast(0)
+        val countRotated = colsRotated * rowsRotated
+
+        val useRotated = countRotated > countNormal ||
+            (countRotated == countNormal && countRotated > 0 && (sw - colsRotated * h) < (sw - colsNormal * w))
+
+        val cols = if (useRotated) colsRotated else colsNormal
+        val rows = if (useRotated) rowsRotated else rowsNormal
+        val pieceW = if (useRotated) h else w
+        val pieceH = if (useRotated) w else h
+        val pieces = cols * rows
+
+        val usedArea = pieces * w * h
+        val sheetArea = sw * sh
+        val utilPct = ((usedArea / sheetArea) * 100.0).roundToInt().coerceIn(0, 100)
+        val wastePct = (100 - utilPct).coerceIn(0, 100)
+
+        val offcut = if (pieces == 0) {
+            "No cabe en ${sheet.label} (${sw.roundToInt()}×${sh.roundToInt()} mm). Prueba una hoja mayor."
+        } else {
+            val remW = (sw - cols * pieceW).coerceAtLeast(0.0)
+            val remH = (sh - rows * pieceH).coerceAtLeast(0.0)
+            when {
+                wastePct <= 3 -> "Aprovechamiento casi total: $pieces trozos sin restos útiles."
+                remW >= 15.0 && remH >= 15.0 ->
+                    "Sobra banda de ${"%.1f".format(remW / 10.0)}×${"%.1f".format(sh / 10.0)} cm y ${"%.1f".format((cols * pieceW) / 10.0)}×${"%.1f".format(remH / 10.0)} cm."
+                remW >= 10.0 ->
+                    "Sobra una tira lateral de ${"%.1f".format(remW / 10.0)} × ${"%.1f".format(sh / 10.0)} cm."
+                remH >= 10.0 ->
+                    "Sobra una tira inferior de ${"%.1f".format(sw / 10.0)} × ${"%.1f".format(remH / 10.0)} cm."
+                else -> "Restos mínimos de recorte ($wastePct% desperdicio)."
+            }
+        }
+
+        return SheetPackingResult(
+            sheet = sheet,
+            pieceWidthMm = pieceW,
+            pieceHeightMm = pieceH,
+            rotatedPieces = useRotated,
+            cols = cols,
+            rows = rows,
+            piecesPerSheet = pieces,
+            utilizationPercent = utilPct,
+            wastePercent = wastePct,
+            offcutDescription = offcut
+        )
+    }
+
+    fun buildCylinderCutPresets(config: CameraConfig): List<CylinderPaperCutPreset> {
+        val diameter = config.diameterOrDepthMm.coerceAtLeast(25.0)
+        val rimClearance = if (config.heightMm > 60.0) 10.0 else 4.0
+        val maxH = (config.heightMm - rimClearance).coerceAtLeast(20.0)
+        val maxW = PI * diameter * (300.0 / 360.0)
+        val stdMaxW = PI * diameter * (280.0 / 360.0)
+        val sheet = config.targetSheet
+
+        fun fovForWidth(wMm: Double): Int {
+            val arcDeg = (wMm / (PI * diameter)) * 360.0
+            return (arcDeg / 2.0).roundToInt()
+        }
+
+        val presets = mutableListOf<CylinderPaperCutPreset>()
+
+        // 1. Optimal 2x split of the user's selected sheet along its long side (e.g. 13x18 -> two 9x13 cm)
+        val splitHeightA = (sheet.heightMm / 2.0).coerceAtMost(maxH)
+        val splitWidthA = sheet.widthMm.coerceAtMost(maxW)
+        if (splitWidthA >= 80.0 && splitHeightA >= 60.0) {
+            val packA = calculateSheetPacking(sheet, splitWidthA, splitHeightA)
+            presets.add(
+                CylinderPaperCutPreset(
+                    id = "half_sheet_a",
+                    title = "${packA.piecesPerSheet}× en ${sheet.label} (${"%.0f".format(splitHeightA / 10.0)}×${"%.0f".format(splitWidthA / 10.0)} cm)",
+                    widthMm = splitWidthA,
+                    heightMm = splitHeightA,
+                    fovHorizontalDeg = fovForWidth(splitWidthA),
+                    note = "Corte óptimo para ${sheet.label}: ${packA.piecesPerSheet} fotos por hoja (${packA.utilizationPercent}% aprovechamiento, ${packA.wastePercent}% restos) con ${fovForWidth(splitWidthA)}° FOV."
+                )
+            )
+        }
+
+        // 2. Classic 9x14 cm cut seen in solargraphy tutorials
+        val classicW = 140.0.coerceAtMost(maxW)
+        val classicH = 90.0.coerceAtMost(maxH)
+        if (classicW >= 100.0 && classicH >= 75.0) {
+            val packClassic = calculateSheetPacking(sheet, classicW, classicH)
+            presets.add(
+                CylinderPaperCutPreset(
+                    id = "classic_9x14",
+                    title = "Clásico 9×14 cm",
+                    widthMm = classicW,
+                    heightMm = classicH,
+                    fovHorizontalDeg = fovForWidth(classicW),
+                    note = "Encaja en la pared recta de lata 330 ml (${fovForWidth(classicW)}° FOV). En ${sheet.label}: ${packClassic.piecesPerSheet} ud (${packClassic.utilizationPercent}% uso)."
+                )
+            )
+        }
+
+        // 3. Panoramic 2x strip split along short side of sheet (e.g. 13x18 -> 6.5x16.1 cm strips)
+        val stripHeight = (sheet.widthMm / 2.0)
+        val stripWidth = stdMaxW.coerceAtMost(sheet.heightMm)
+        if (stripHeight >= 55.0 && stripHeight <= maxH && stripWidth >= 110.0) {
+            val packStrip = calculateSheetPacking(sheet, stripWidth, stripHeight)
+            if (packStrip.piecesPerSheet >= 2) {
+                presets.add(
+                    CylinderPaperCutPreset(
+                        id = "panoramic_strips",
+                        title = "${packStrip.piecesPerSheet}× tiras (${"%.1f".format(stripHeight / 10.0)}×${"%.1f".format(stripWidth / 10.0)} cm)",
+                        widthMm = stripWidth,
+                        heightMm = stripHeight,
+                        fovHorizontalDeg = fovForWidth(stripWidth),
+                        note = "2 tiras panorámicas por hoja ${sheet.label} (${packStrip.utilizationPercent}% uso) manteniendo ${fovForWidth(stripWidth)}° FOV horizontal."
+                    )
+                )
+            }
+        }
+
+        // 4. Maximum container cut (280 deg arc, full inner height)
+        val packMax = calculateSheetPacking(sheet, stdMaxW, maxH)
+        presets.add(
+            CylinderPaperCutPreset(
+                id = "max_can",
+                title = "Máximo lata (${"%.1f".format(stdMaxW / 10.0)}×${"%.1f".format(maxH / 10.0)} cm)",
+                widthMm = stdMaxW,
+                heightMm = maxH,
+                fovHorizontalDeg = 140,
+                note = "Máxima altura interior y 280° de arco (140° FOV). En ${sheet.label}: ${packMax.piecesPerSheet} ud (${packMax.utilizationPercent}% uso, ${packMax.wastePercent}% retales)."
+            )
+        )
+
+        return presets
     }
 }

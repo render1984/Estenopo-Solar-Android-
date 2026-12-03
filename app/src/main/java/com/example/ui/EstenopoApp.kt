@@ -99,6 +99,7 @@ private val navItems = listOf(
 fun EstenopoApp(viewModel: EstenopoViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
+    val googleMapsApiKey by viewModel.googleMapsApiKey.collectAsStateWithLifecycle()
     val exposurePresets by viewModel.exposurePresets.collectAsStateWithLifecycle()
     val savedCameras by viewModel.savedCameras.collectAsStateWithLifecycle()
     val deployedCameras by viewModel.deployedCameras.collectAsStateWithLifecycle()
@@ -263,6 +264,7 @@ fun EstenopoApp(viewModel: EstenopoViewModel) {
                         deployedCameras = deployedCameras,
                         onSelectPreset = { viewModel.selectContainerPreset(it) },
                         onUpdateConfig = { viewModel.updateCameraConfig(it) },
+                        onApplyCylinderPaperCut = { w, h, title -> viewModel.applyCylinderPaperCut(w, h, title) },
                         onApplyRayleighOptimal = { viewModel.applyRayleighOptimalPinhole() },
                         onApplyOptimalBoxFocal = { viewModel.applyOptimalBoxFocalLength() },
                         onSaveCameraProfile = { viewModel.saveCurrentCameraProfile(it) },
@@ -279,6 +281,9 @@ fun EstenopoApp(viewModel: EstenopoViewModel) {
                     AppTab.MAP -> MapLocationScreen(
                         state = state,
                         isDarkTheme = isDarkTheme,
+                        googleMapsApiKey = googleMapsApiKey,
+                        onSaveGoogleMapsApiKey = { viewModel.saveGoogleMapsApiKey(it) },
+                        onClearGoogleMapsApiKey = { viewModel.clearGoogleMapsApiKey() },
                         onMapCoordinatePicked = { lat, lon ->
                             viewModel.updateLocation(lat, lon, autoOrient = false)
                         },

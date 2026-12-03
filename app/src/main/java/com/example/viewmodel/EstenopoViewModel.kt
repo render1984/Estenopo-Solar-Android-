@@ -110,6 +110,9 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
     val isDarkTheme: StateFlow<Boolean> = repository.isDarkTheme
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    val googleMapsApiKey: StateFlow<String> = repository.googleMapsApiKey
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
     val exposurePresets: StateFlow<List<ExposurePresetEntity>> = repository.exposurePresets
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -153,6 +156,24 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun saveGoogleMapsApiKey(apiKey: String) {
+        val cleaned = apiKey.trim()
+        viewModelScope.launch {
+            repository.setGoogleMapsApiKey(cleaned)
+            postSnackbar(
+                if (cleaned.isNotEmpty()) "API Key de Google Maps guardada"
+                else "API Key de Google Maps eliminada"
+            )
+        }
+    }
+
+    fun clearGoogleMapsApiKey() {
+        viewModelScope.launch {
+            repository.setGoogleMapsApiKey("")
+            postSnackbar("API Key de Google Maps eliminada")
+        }
+    }
+
     fun selectContainerPreset(preset: ContainerPreset) {
         val current = _uiState.value
         val updated = current.cameraConfig.copy(
@@ -163,6 +184,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             widthMm = preset.widthMm,
             heightMm = preset.heightMm,
             paperArcDegrees = preset.paperArcDegrees,
+            cylinderPaperHeightMm = null,
             pinholeDiameterMm = preset.recommendedPinholeMm
         )
         recalculateAll(updated, current.location, current.window, current.atmosphere, current.horizonProfile)
@@ -172,6 +194,19 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val current = _uiState.value
         val updated = transform(current.cameraConfig)
         recalculateAll(updated, current.location, current.window, current.atmosphere, current.horizonProfile)
+    }
+
+    fun applyCylinderPaperCut(widthMm: Double, heightMm: Double, label: String) {
+        val current = _uiState.value
+        val cfg = current.cameraConfig
+        val diameter = cfg.diameterOrDepthMm.coerceAtLeast(25.0)
+        val arcDeg = ((widthMm / (Math.PI * diameter)) * 360.0).coerceIn(120.0, 315.0)
+        val updated = cfg.copy(
+            paperArcDegrees = arcDeg,
+            cylinderPaperHeightMm = heightMm
+        )
+        recalculateAll(updated, current.location, current.window, current.atmosphere, current.horizonProfile)
+        postSnackbar("Corte aplicado: $label (${widthMm.toInt()}×${heightMm.toInt()} mm)")
     }
 
     fun updateAtmosphere(transform: (AtmosphereSettings) -> AtmosphereSettings) {

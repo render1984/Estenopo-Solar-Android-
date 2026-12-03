@@ -22,33 +22,45 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.service.GoogleMapTilesHelper
 import com.example.ui.components.InteractiveSolarMapPicker
+import com.example.ui.components.MapLayerMode
 import com.example.ui.theme.MonoMetricMedium
 import com.example.ui.theme.MonoMetricSmall
 import com.example.viewmodel.EstenopoUiState
@@ -58,6 +70,9 @@ import kotlin.math.roundToInt
 fun MapLocationScreen(
     state: EstenopoUiState,
     isDarkTheme: Boolean,
+    googleMapsApiKey: String,
+    onSaveGoogleMapsApiKey: (String) -> Unit,
+    onClearGoogleMapsApiKey: () -> Unit,
     onMapCoordinatePicked: (Double, Double) -> Unit,
     onRequestGps: () -> Unit,
     onPermissionDenied: () -> Unit,
@@ -67,6 +82,9 @@ fun MapLocationScreen(
     val context = LocalContext.current
     var latText by remember { mutableStateOf("%.4f".format(state.location.latitude)) }
     var lonText by remember { mutableStateOf("%.4f".format(state.location.longitude)) }
+    var layerMode by rememberSaveable { mutableStateOf(MapLayerMode.SATELLITE) }
+    var showApiKeyDialog by remember { mutableStateOf(false) }
+    var switchToMapAfterSave by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.location.latitude, state.location.longitude) {
         latText = "%.4f".format(state.location.latitude)
@@ -117,12 +135,28 @@ fun MapLocationScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Interactive Slippy Map Picker (no hardcoded city presets)
+            // 1. Interactive Slippy Map Picker (Free Esri Satellite + Google Maps API layer)
             InteractiveSolarMapPicker(
                 selectedLatitude = state.location.latitude,
                 selectedLongitude = state.location.longitude,
                 isDarkStyle = isDarkTheme,
-                onCoordinateSelected = onMapCoordinatePicked
+                layerMode = layerMode,
+                googleMapsApiKey = googleMapsApiKey,
+                onLayerModeChange = { requestedMode ->
+                    if (requestedMode == MapLayerMode.STREET && googleMapsApiKey.isBlank()) {
+                        switchToMapAfterSave = true
+                        showApiKeyDialog = true
+                    } else {
+                        layerMode = requestedMode
+                    }
+                },
+                onRequestGoogleMapsApiKey = {
+                    switchToMapAfterSave = layerMode == MapLayerMode.STREET
+                    showApiKeyDialog = true
+                },
+                onCoordinateSelected = onMapCoordinatePicked,
+                cameraAzimuthDeg = state.cameraConfig.azimuthDeg,
+                cameraHorizontalFovDeg = state.metrics.horizontalFovDeg
             )
 
             // 2. GPS & Auto-Orient Buttons
@@ -168,6 +202,62 @@ fun MapLocationScreen(
                 }
             }
 
+            // 3. Google Maps API Key Configuration Row
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("card_google_maps_api_key")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Key,
+                            contentDescription = null,
+                            tint = if (googleMapsApiKey.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "API de Google Maps (opción Mapa)",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = GoogleMapTilesHelper.maskApiKey(googleMapsApiKey),
+                                style = MonoMetricSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            switchToMapAfterSave = true
+                            showApiKeyDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("btn_open_google_maps_key_dialog")
+                    ) {
+                        Text(if (googleMapsApiKey.isBlank()) "Insertar API" else "Cambiar")
+                    }
+                }
+            }
+
             state.gpsStatusMessage?.let { msg ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -183,7 +273,7 @@ fun MapLocationScreen(
                 }
             }
 
-            // 3. Manual Coordinates Input Card
+            // 4. Manual Coordinates Input Card
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -236,7 +326,7 @@ fun MapLocationScreen(
                 }
             }
 
-            // 4. Clean Solar Ephemeris Card
+            // 5. Clean Solar Ephemeris Card
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -299,6 +389,145 @@ fun MapLocationScreen(
             Spacer(modifier = Modifier.height(12.dp))
         }
     }
+
+    if (showApiKeyDialog) {
+        GoogleMapsApiKeyDialog(
+            initialApiKey = googleMapsApiKey,
+            onDismiss = {
+                showApiKeyDialog = false
+                switchToMapAfterSave = false
+            },
+            onSave = { newKey ->
+                onSaveGoogleMapsApiKey(newKey)
+                showApiKeyDialog = false
+                if (switchToMapAfterSave || layerMode == MapLayerMode.STREET) {
+                    layerMode = MapLayerMode.STREET
+                }
+                switchToMapAfterSave = false
+            },
+            onClear = {
+                onClearGoogleMapsApiKey()
+                showApiKeyDialog = false
+                switchToMapAfterSave = false
+                layerMode = MapLayerMode.SATELLITE
+            }
+        )
+    }
+}
+
+@Composable
+private fun GoogleMapsApiKeyDialog(
+    initialApiKey: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+    onClear: () -> Unit
+) {
+    var apiKeyInput by remember(initialApiKey) { mutableStateOf(initialApiKey) }
+    var showSecret by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Key,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text("API Key de Google Maps")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Introduce tu clave de Google Maps Platform (con Map Tiles API activada en Google Cloud) para cargar la vista Mapa. La vista Satélite sigue siendo gratuita sin clave.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = {
+                        apiKeyInput = it
+                        if (validationError != null) validationError = null
+                    },
+                    label = { Text("Google Maps API Key") },
+                    placeholder = { Text("AIzaSy...") },
+                    singleLine = true,
+                    isError = validationError != null,
+                    supportingText = validationError?.let { msg ->
+                        { Text(msg) }
+                    },
+                    visualTransformation = if (showSecret) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (apiKeyInput.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { apiKeyInput = "" },
+                                    modifier = Modifier.testTag("btn_clear_api_key_input")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Limpiar campo"
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showSecret = !showSecret },
+                                modifier = Modifier.testTag("btn_toggle_api_key_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showSecret) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showSecret) "Ocultar clave" else "Mostrar clave"
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_google_maps_api_key")
+                )
+                if (initialApiKey.isNotBlank()) {
+                    TextButton(
+                        onClick = onClear,
+                        modifier = Modifier.testTag("btn_delete_saved_google_maps_key")
+                    ) {
+                        Text(
+                            text = "Eliminar clave guardada",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleaned = apiKeyInput.trim()
+                    if (cleaned.isEmpty()) {
+                        validationError = "Introduce una API key válida"
+                    } else {
+                        onSave(cleaned)
+                    }
+                },
+                modifier = Modifier.testTag("btn_save_google_maps_key")
+            ) {
+                Text("Guardar y abrir mapa")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("btn_cancel_google_maps_key")
+            ) {
+                Text("Cancelar")
+            }
+        }
+    )
 }
 
 @Composable

@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -16,6 +17,7 @@ class EstenopoRepository(
     private val deployedCameraDao: DeployedCameraDao
 ) {
     private val keyDarkTheme = booleanPreferencesKey("dark_theme")
+    private val keyGoogleMapsApiKey = stringPreferencesKey("google_maps_api_key")
 
     val exposurePresets: Flow<List<ExposurePresetEntity>> = exposurePresetDao.getAllExposurePresets()
     val savedCameras: Flow<List<SavedCameraEntity>> = savedCameraDao.getAllSavedCameras()
@@ -23,6 +25,10 @@ class EstenopoRepository(
 
     val isDarkTheme: Flow<Boolean> = context.userPreferencesDataStore.data.map { prefs ->
         prefs[keyDarkTheme] ?: true // Dark Mode default for night/darkroom usability
+    }
+
+    val googleMapsApiKey: Flow<String> = context.userPreferencesDataStore.data.map { prefs ->
+        prefs[keyGoogleMapsApiKey].orEmpty()
     }
 
     suspend fun ensureSeeded() {
@@ -36,6 +42,17 @@ class EstenopoRepository(
     suspend fun setDarkTheme(enabled: Boolean) {
         context.userPreferencesDataStore.edit { prefs ->
             prefs[keyDarkTheme] = enabled
+        }
+    }
+
+    suspend fun setGoogleMapsApiKey(apiKey: String) {
+        val cleaned = apiKey.trim()
+        context.userPreferencesDataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(keyGoogleMapsApiKey)
+            } else {
+                prefs[keyGoogleMapsApiKey] = cleaned
+            }
         }
     }
 

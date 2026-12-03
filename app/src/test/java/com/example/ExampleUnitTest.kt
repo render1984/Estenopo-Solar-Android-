@@ -10,6 +10,8 @@ import com.example.domain.HorizonObstructionProfile
 import com.example.domain.PaperType
 import com.example.domain.PinholeOpticsEngine
 import com.example.domain.SolarAstronomyEngine
+import com.example.domain.StandardDarkroomSheet
+import com.example.service.GoogleMapTilesHelper
 import com.example.service.HistoricalWeatherService
 import com.example.service.PhotoExifHelper
 import org.junit.Assert.assertEquals
@@ -408,5 +410,96 @@ class ExampleUnitTest {
         val summerBlockedRatio = summerCurve.points.count { it.transmission == 0f }.toDouble() / summerCurve.points.size
         val winterBlockedRatio = winterCurve.points.count { it.transmission == 0f }.toDouble() / winterCurve.points.size
         assertTrue(winterBlockedRatio > summerBlockedRatio)
+    }
+
+    @Test
+    fun cylinderPaperCutAndSheetPackingCalculationsAreAccurate() {
+        // Classic 9x14 cm cut on 330 ml can (Ø 66 mm)
+        val arcFor140Mm = (140.0 / (kotlin.math.PI * 66.0)) * 360.0
+        val classic9x14Config = CameraConfig(
+            geometry = ContainerGeometry.CYLINDER,
+            diameterOrDepthMm = 66.0,
+            heightMm = 115.0,
+            paperArcDegrees = arcFor140Mm,
+            cylinderPaperHeightMm = 90.0
+        )
+        val classicMetrics = PinholeOpticsEngine.computeMetrics(classic9x14Config)
+        assertEquals(140.0, classicMetrics.optimalPaperWidthMm, 0.5)
+        assertEquals(90.0, classicMetrics.optimalPaperHeightMm, 0.1)
+        assertEquals(121.5, classicMetrics.horizontalFovDeg, 0.8)
+
+        // Sheet 13x18 cm: 10.5x16.1 cm yields only 1 piece with 28% scrap; 9x13 cm yields 2 pieces with 100% usage
+        val maxPack13x18 = PinholeOpticsEngine.calculateSheetPacking(
+            sheet = StandardDarkroomSheet.SHEET_13X18,
+            cutWidthMm = 161.3,
+            cutHeightMm = 105.0
+        )
+        assertEquals(1, maxPack13x18.piecesPerSheet)
+
+        val halfPack13x18 = PinholeOpticsEngine.calculateSheetPacking(
+            sheet = StandardDarkroomSheet.SHEET_13X18,
+            cutWidthMm = 130.0,
+            cutHeightMm = 90.0
+        )
+        assertEquals(2, halfPack13x18.piecesPerSheet)
+        assertEquals(100, halfPack13x18.utilizationPercent)
+
+        // Sheet 18x24 cm: 9x14 cm yields 2 pieces side-by-side
+        val pack9x14On18x24 = PinholeOpticsEngine.calculateSheetPacking(
+            sheet = StandardDarkroomSheet.SHEET_18X24,
+            cutWidthMm = 140.0,
+            cutHeightMm = 90.0
+        )
+        assertEquals(2, pack9x14On18x24.piecesPerSheet)
+
+        // Cut presets include zero-waste sheet half, classic 9x14 cm, and panoramic strips
+        val cutPresets = PinholeOpticsEngine.buildCylinderCutPresets(CameraConfig())
+        assertTrue(cutPresets.any { it.id == "classic_9x14" })
+        assertTrue(cutPresets.any { it.id == "half_sheet_a" })
+        assertTrue(cutPresets.any { it.id == "panoramic_strips" })
+        assertTrue(PinholeOpticsEngine.recommendStandardPaper(130.0, 180.0).contains("13×18"))
+        assertTrue(classicMetrics.nearestStandardPaper.contains("13×18"))
+    }
+
+    @Test
+    fun googleMapTilesHelperBuildsUrlsAndParsesSessionsAndErrors() {
+        val payload = GoogleMapTilesHelper.buildCreateSessionPayload()
+        assertTrue(payload.contains("\"mapType\":\"roadmap\""))
+        assertTrue(payload.contains("\"language\":\"es-ES\""))
+
+        val sessionUrl = GoogleMapTilesHelper.buildCreateSessionUrl("AIzaSyTestKey123456")
+        assertEquals(
+            "https://tile.googleapis.com/v1/createSession?key=AIzaSyTestKey123456",
+            sessionUrl
+        )
+
+        val tileUrl = GoogleMapTilesHelper.build2dTileUrl(
+            z = 12,
+            x = 2005,
+            y = 1543,
+            sessionToken = "tok_abc_123",
+            apiKey = "AIzaSyTestKey123456"
+        )
+        assertEquals(
+            "https://tile.googleapis.com/v1/2dtiles/12/2005/1543?session=tok_abc_123&key=AIzaSyTestKey123456",
+            tileUrl
+        )
+
+        val parsed = GoogleMapTilesHelper.parseSession(
+            body = """{"session":"sess_xyz","expiry":"2000000000"}""",
+            apiKey = "AIzaSyTestKey123456",
+            nowMillis = 1_000_000L
+        )
+        assertNotNull(parsed)
+        assertEquals("sess_xyz", parsed!!.sessionToken)
+        assertTrue(parsed.expiresAtMillis > 1_000_000L)
+
+        val errJson = """{"error":{"code":403,"message":"Map Tiles API has not been used"}}"""
+        val parsedErr = GoogleMapTilesHelper.parseApiErrorMessage(errJson, 403)
+        assertTrue(parsedErr.contains("403"))
+        assertTrue(parsedErr.contains("Map Tiles API"))
+
+        assertEquals("Sin API key", GoogleMapTilesHelper.maskApiKey(""))
+        assertEquals("AIzaSy…3456", GoogleMapTilesHelper.maskApiKey("AIzaSyTestKey123456"))
     }
 }

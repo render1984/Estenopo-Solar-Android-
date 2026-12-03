@@ -75,7 +75,10 @@ import com.example.domain.CameraConfig
 import com.example.domain.ContainerGeometry
 import com.example.domain.ContainerPreset
 import com.example.domain.PaperType
+import com.example.domain.PinholeOpticsEngine
+import com.example.domain.SheetPackingResult
 import com.example.domain.StandardContainerPresets
+import com.example.domain.StandardDarkroomSheet
 import com.example.ui.components.OpticalDiagramCanvas
 import com.example.ui.components.RegisterFieldDeploymentDialog
 import com.example.ui.components.compassShortLabel
@@ -96,6 +99,7 @@ fun CameraSetupScreen(
     deployedCameras: List<DeployedCameraEntity>,
     onSelectPreset: (ContainerPreset) -> Unit,
     onUpdateConfig: ((CameraConfig) -> CameraConfig) -> Unit,
+    onApplyCylinderPaperCut: (widthMm: Double, heightMm: Double, label: String) -> Unit,
     onApplyRayleighOptimal: () -> Unit,
     onApplyOptimalBoxFocal: () -> Unit,
     onSaveCameraProfile: (String) -> Unit,
@@ -273,13 +277,49 @@ fun CameraSetupScreen(
                             testTag = "slider_can_height",
                             onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", heightMm = v.toDouble()) } }
                         )
+                        val maxCanPaperHeight = (state.cameraConfig.heightMm - if (state.cameraConfig.heightMm > 60.0) 10.0 else 4.0)
+                            .coerceAtLeast(25.0)
                         LabeledMetricSlider(
-                            label = "Arco del papel",
-                            valueText = "${state.cameraConfig.paperArcDegrees.roundToInt()}°",
+                            label = "Arco / Ancho del papel",
+                            valueText = "${state.cameraConfig.paperArcDegrees.roundToInt()}° (${state.metrics.optimalPaperWidthMm.roundToInt()} mm)",
                             value = state.cameraConfig.paperArcDegrees.toFloat(),
                             range = 140f..315f,
                             testTag = "slider_paper_arc",
                             onValueChange = { v -> onUpdateConfig { it.copy(presetId = "custom", paperArcDegrees = v.toDouble()) } }
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Alto del papel (máx. ${maxCanPaperHeight.roundToInt()} mm)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${state.metrics.optimalPaperHeightMm.roundToInt()} mm",
+                                    style = MonoMetricMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (state.cameraConfig.cylinderPaperHeightMm != null) {
+                                    TextButton(
+                                        onClick = { onUpdateConfig { it.copy(cylinderPaperHeightMm = null) } },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Máx", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                        Slider(
+                            value = state.metrics.optimalPaperHeightMm.toFloat().coerceIn(30f, maxCanPaperHeight.toFloat()),
+                            onValueChange = { h ->
+                                onUpdateConfig { it.copy(cylinderPaperHeightMm = h.roundToInt().toDouble()) }
+                            },
+                            valueRange = 30f..maxCanPaperHeight.toFloat().coerceAtLeast(35f),
+                            modifier = Modifier.testTag("slider_cylinder_paper_height")
                         )
                     } else {
                         LabeledMetricSlider(
@@ -439,8 +479,8 @@ fun CameraSetupScreen(
                         Text("Dimensiones óptimas calculadas", style = MaterialTheme.typography.titleMedium)
                     }
                     BlueprintSpecRow(
-                        "Corte óptimo de papel",
-                        "${state.metrics.optimalPaperWidthMm.roundToInt()} × ${state.metrics.optimalPaperHeightMm.roundToInt()} mm"
+                        "Corte de papel activo",
+                        "${state.metrics.optimalPaperWidthMm.roundToInt()} × ${state.metrics.optimalPaperHeightMm.roundToInt()} mm (${"%.1f".format(state.metrics.optimalPaperWidthMm / 10.0)}×${"%.1f".format(state.metrics.optimalPaperHeightMm / 10.0)} cm)"
                     )
                     BlueprintSpecRow("Formato comercial", state.metrics.nearestStandardPaper)
                     BlueprintSpecRow("Focal óptima", "${state.metrics.optimalFocalLengthMm.roundToInt()} mm")
@@ -450,6 +490,18 @@ fun CameraSetupScreen(
                         "${state.metrics.edgeIlluminationPercent.roundToInt()}% en extremos"
                     )
                     BlueprintSpecRow("Desenfoque estenopo", "${"%.2f".format(state.metrics.blurCircleMm)} mm (geom. + difracción)")
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                    PaperSheetPackingSection(
+                        config = state.cameraConfig,
+                        activeWidthMm = state.metrics.optimalPaperWidthMm,
+                        activeHeightMm = state.metrics.optimalPaperHeightMm,
+                        onSelectTargetSheet = { sheet ->
+                            onUpdateConfig { it.copy(targetSheet = sheet) }
+                        },
+                        onApplyCylinderCut = onApplyCylinderPaperCut
+                    )
 
                     state.metrics.opticalWarning?.let { warning ->
                         Surface(
@@ -837,5 +889,183 @@ private fun BlueprintSpecRow(label: String, value: String) {
     ) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.45f))
         Text(value, style = MonoMetricSmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(0.55f))
+    }
+}
+
+@Composable
+private fun PaperSheetPackingSection(
+    config: CameraConfig,
+    activeWidthMm: Double,
+    activeHeightMm: Double,
+    onSelectTargetSheet: (StandardDarkroomSheet) -> Unit,
+    onApplyCylinderCut: (widthMm: Double, heightMm: Double, label: String) -> Unit
+) {
+    val selectedSheet = config.targetSheet
+    val cutPresets = remember(config.geometry, config.diameterOrDepthMm, config.heightMm, selectedSheet) {
+        if (config.geometry == ContainerGeometry.CYLINDER) {
+            PinholeOpticsEngine.buildCylinderCutPresets(config)
+        } else {
+            emptyList()
+        }
+    }
+    val packing = remember(selectedSheet, activeWidthMm, activeHeightMm) {
+        PinholeOpticsEngine.calculateSheetPacking(
+            sheet = selectedSheet,
+            cutWidthMm = activeWidthMm,
+            cutHeightMm = activeHeightMm
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (cutPresets.isNotEmpty()) {
+            Text(
+                text = "Cortes optimizados para ${selectedSheet.label}",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(cutPresets, key = { it.id }) { preset ->
+                    val isSelected = kotlin.math.abs(activeWidthMm - preset.widthMm) <= 3.0 &&
+                        kotlin.math.abs(activeHeightMm - preset.heightMm) <= 3.0
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onApplyCylinderCut(preset.widthMm, preset.heightMm, preset.title) },
+                        label = { Text(preset.title) },
+                        modifier = Modifier.testTag("cut_preset_${preset.id}")
+                    )
+                }
+            }
+            val selectedCutNote = cutPresets.firstOrNull { preset ->
+                kotlin.math.abs(activeWidthMm - preset.widthMm) <= 3.0 &&
+                    kotlin.math.abs(activeHeightMm - preset.heightMm) <= 3.0
+            }?.note
+            if (selectedCutNote != null) {
+                Text(
+                    text = selectedCutNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Mi hoja comercial (${selectedSheet.widthMm.roundToInt()}×${selectedSheet.heightMm.roundToInt()} mm)", style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "${packing.piecesPerSheet} foto(s) · ${packing.utilizationPercent}% uso",
+                style = MonoMetricSmall,
+                color = if (packing.piecesPerSheet >= 2 && packing.wastePercent <= 25) SolarAmber else MaterialTheme.colorScheme.secondary
+            )
+        }
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(StandardDarkroomSheet.entries) { sheet ->
+                FilterChip(
+                    selected = selectedSheet == sheet,
+                    onClick = { onSelectTargetSheet(sheet) },
+                    label = { Text(sheet.label) },
+                    modifier = Modifier.testTag("sheet_chip_${sheet.name}")
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SheetPackingCanvas(
+                    packing = packing,
+                    modifier = Modifier
+                        .width(116.dp)
+                        .height(82.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${selectedSheet.label}: ${packing.piecesPerSheet} corte(s) de ${"%.1f".format(activeWidthMm / 10.0)}×${"%.1f".format(activeHeightMm / 10.0)} cm",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = packing.offcutDescription,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val zeroWastePreset = cutPresets.firstOrNull { it.id == "half_sheet_a" }
+                    if (zeroWastePreset != null && packing.piecesPerSheet < 2 && config.geometry == ContainerGeometry.CYLINDER) {
+                        OutlinedButton(
+                            onClick = {
+                                onApplyCylinderCut(zeroWastePreset.widthMm, zeroWastePreset.heightMm, zeroWastePreset.title)
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("btn_optimize_zero_waste")
+                        ) {
+                            Text("Optimizar a 2 fotos/hoja (0% restos)", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetPackingCanvas(
+    packing: SheetPackingResult,
+    modifier: Modifier = Modifier
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val sw = packing.sheet.heightMm.toFloat() // draw landscape for compact aspect
+        val sh = packing.sheet.widthMm.toFloat()
+        val scale = minOf((size.width - 8f) / sw, (size.height - 8f) / sh)
+        val drawW = sw * scale
+        val drawH = sh * scale
+        val ox = (size.width - drawW) / 2f
+        val oy = (size.height - drawH) / 2f
+
+        // Base sheet (waste area background)
+        drawRect(
+            color = Color(0xFF1F2937),
+            topLeft = androidx.compose.ui.geometry.Offset(ox, oy),
+            size = androidx.compose.ui.geometry.Size(drawW, drawH)
+        )
+        drawRect(
+            color = Color(0xFF64748B),
+            topLeft = androidx.compose.ui.geometry.Offset(ox, oy),
+            size = androidx.compose.ui.geometry.Size(drawW, drawH),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f)
+        )
+
+        // Note: sheet was drawn landscape (heightMm horizontally, widthMm vertically)
+        val pw = packing.pieceHeightMm.toFloat() * scale
+        val ph = packing.pieceWidthMm.toFloat() * scale
+        for (r in 0 until packing.cols) {
+            for (c in 0 until packing.rows) {
+                val px = ox + c * pw
+                val py = oy + r * ph
+                drawRect(
+                    color = Color(0xFFF3E7D3),
+                    topLeft = androidx.compose.ui.geometry.Offset(px + 1.5f, py + 1.5f),
+                    size = androidx.compose.ui.geometry.Size((pw - 3f).coerceAtLeast(2f), (ph - 3f).coerceAtLeast(2f))
+                )
+                drawRect(
+                    color = Color(0xFFF5A623),
+                    topLeft = androidx.compose.ui.geometry.Offset(px + 1.5f, py + 1.5f),
+                    size = androidx.compose.ui.geometry.Size((pw - 3f).coerceAtLeast(2f), (ph - 3f).coerceAtLeast(2f)),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6f)
+                )
+            }
+        }
     }
 }
