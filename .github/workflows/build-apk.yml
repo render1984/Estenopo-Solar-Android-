@@ -3,9 +3,6 @@ name: Generar APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
 
 jobs:
   build-apk:
@@ -23,10 +20,17 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Set up Android SDK & accept licenses
+        uses: android-actions/setup-android@v4
+
+      - name: Ensure all Android SDK licenses accepted
+        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.3.1"
 
       - name: Prepare debug keystore
         run: |
@@ -44,14 +48,16 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --tests "com.example.ExampleUnitTest"
-
       - name: Build Debug APK
-        run: gradle :app:assembleDebug
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Prepare APK file
-        run: cp app/build/outputs/apk/debug/app-debug.apk EstenopoSolar-debug.apk
+        run: |
+          ls -lh app/build/outputs/apk/debug/
+          cp app/build/outputs/apk/debug/app-debug.apk EstenopoSolar-debug.apk
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -61,15 +67,23 @@ jobs:
           if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view latest-apk >/dev/null 2>&1; then
             gh release upload latest-apk EstenopoSolar-debug.apk --clobber
-            gh release edit latest-apk --notes "Último APK compilado desde commit ${{ github.sha }}."
+            gh release edit latest-apk --notes "Último APK compilado desde ${{ github.ref_name }} (${{ github.sha }})."
           else
             gh release create latest-apk EstenopoSolar-debug.apk \
+              --target "${{ github.sha }}" \
               --title "Estenopo Solar — Último APK" \
               --notes "APK compilado automáticamente desde GitHub Actions (${{ github.sha }})."
           fi
+
+      - name: Write APK download summary
+        run: |
+          {
+            echo "## APK generado correctamente"
+            echo "- Archivo: \`EstenopoSolar-debug.apk\`"
+            echo "- Descarga directa en **Releases** (\`latest-apk\`) o en la sección **Artifacts** de esta ejecución."
+          } >> "$GITHUB_STEP_SUMMARY"
