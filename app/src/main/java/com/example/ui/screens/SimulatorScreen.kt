@@ -396,7 +396,7 @@ fun SimulatorScreen(
                         liveAzimuthDeg = state.cameraConfig.azimuthDeg,
                         liveTiltDeg = state.cameraConfig.tiltDeg,
                         targetAzimuthDeg = state.ephemeris.recommendedAzimuthDeg,
-                        targetTiltDeg = state.ephemeris.recommendedTiltDeg,
+                        targetTiltDeg = state.coverage.recommendedTiltDeg,
                         onLockAndStop = { liveCompassActive = false }
                     )
                 }

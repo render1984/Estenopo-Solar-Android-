@@ -743,4 +743,79 @@ class ExampleUnitTest {
             }
         }
     }
+
+    @Test
+    fun optimalFramingTiltCapturesUpperAndLowerExtremesIgnoringHorizon() {
+        val madrid = GeoLocation(40.4168, -3.7038, "Madrid")
+        val ephem = SolarAstronomyEngine.computeEphemerisSummary(madrid.latitude)
+        val fullWindow = SolarAstronomyEngine.buildWindowForType(
+            type = AstronomicalWindowType.SOLSTICE_TO_SOLSTICE,
+            year = 2026,
+            isNorthernHemisphere = ephem.isNorthernHemisphere
+        )
+        val baseConfig = CameraConfig(azimuthDeg = ephem.recommendedAzimuthDeg)
+        val metrics = PinholeOpticsEngine.computeMetrics(baseConfig)
+
+        val optimalTilt = SolarAstronomyEngine.computeOptimalFramingTiltDeg(
+            config = baseConfig,
+            metrics = metrics,
+            location = madrid,
+            window = fullWindow,
+            targetAzimuthDeg = ephem.recommendedAzimuthDeg
+        )
+
+        val orientedConfig = baseConfig.copy(tiltDeg = optimalTilt)
+        val (_, clearCoverage) = SolarAstronomyEngine.simulateSunTrails(
+            config = orientedConfig,
+            metrics = metrics,
+            location = madrid,
+            window = fullWindow,
+            horizonProfile = HorizonObstructionProfile.CLEAR
+        )
+
+        assertFalse("Upper trails must not clip with optimal tilt ($optimalTilt°)", clearCoverage.clipsTop)
+        assertFalse("Lower trails must not clip with optimal tilt ($optimalTilt°)", clearCoverage.clipsBottom)
+        assertTrue(
+            "Expected >= 95% inside frame with optimal tilt ($optimalTilt°), got ${clearCoverage.percentInsideFrame}%",
+            clearCoverage.percentInsideFrame >= 95
+        )
+        assertEquals(optimalTilt, clearCoverage.recommendedTiltDeg, 0.001)
+
+        // Urban/mountain horizon obstructions must NOT alter the automatic optimal framing tilt
+        val (_, urbanCoverage) = SolarAstronomyEngine.simulateSunTrails(
+            config = orientedConfig,
+            metrics = metrics,
+            location = madrid,
+            window = fullWindow,
+            horizonProfile = HorizonObstructionProfile.URBAN_CANYON
+        )
+        assertEquals(optimalTilt, urbanCoverage.recommendedTiltDeg, 0.001)
+
+        // Window responsiveness: summer solstice tilt must be steeper than winter solstice tilt
+        val summerWindow = SolarAstronomyEngine.buildWindowForType(
+            type = AstronomicalWindowType.SUMMER_SOLSTICE,
+            year = 2026,
+            isNorthernHemisphere = ephem.isNorthernHemisphere
+        )
+        val winterWindow = SolarAstronomyEngine.buildWindowForType(
+            type = AstronomicalWindowType.WINTER_SOLSTICE,
+            year = 2026,
+            isNorthernHemisphere = ephem.isNorthernHemisphere
+        )
+        val summerTilt = SolarAstronomyEngine.computeOptimalFramingTiltDeg(
+            config = baseConfig,
+            metrics = metrics,
+            location = madrid,
+            window = summerWindow,
+            targetAzimuthDeg = ephem.recommendedAzimuthDeg
+        )
+        val winterTilt = SolarAstronomyEngine.computeOptimalFramingTiltDeg(
+            config = baseConfig,
+            metrics = metrics,
+            location = madrid,
+            window = winterWindow,
+            targetAzimuthDeg = ephem.recommendedAzimuthDeg
+        )
+        assertTrue("Expected summerTilt ($summerTilt) > winterTilt ($winterTilt)", summerTilt > winterTilt + 10.0)
+    }
 }

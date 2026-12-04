@@ -232,8 +232,7 @@ object SolarAstronomyEngine {
         val winterRiseAz = sunriseAzimuthDeg(latitudeDeg, if (isNorth) winterDecl else summerDecl)
 
         val recAzimuth = if (isNorth) 180.0 else 0.0
-        val midAlt = ((summerMaxAlt + winterMaxAlt.coerceAtLeast(0.0)) / 2.0)
-        val recTilt = (midAlt * 0.42).coerceIn(5.0, 38.0)
+        val recTilt = (summerMaxAlt * 0.52).coerceIn(5.0, 50.0)
 
         return SolarEphemerisSummary(
             hemisphereLabel = if (isNorth) "Hemisferio Norte" else "Hemisferio Sur",
@@ -278,6 +277,135 @@ object SolarAstronomyEngine {
         val e0 = sectors[idx0].toDouble()
         val e1 = sectors[idx1].toDouble()
         return e0 + (e1 - e0) * frac
+    }
+
+    /**
+     * Computes the optimal vertical camera tilt (in -20°..60°) to frame both the highest and
+     * lowest solar trails across the active capture window inside the camera's paper bounds (v in 0..1),
+     * discarding horizon obstructions and below-horizon ground space.
+     */
+    fun computeOptimalFramingTiltDeg(
+        config: CameraConfig,
+        metrics: OpticsMetrics,
+        location: GeoLocation,
+        window: AstronomicalWindow,
+        atmosphere: AtmosphereSettings = AtmosphereSettings(),
+        targetAzimuthDeg: Double = computeEphemerisSummary(location.latitude).recommendedAzimuthDeg
+    ): Double {
+        val totalDays = window.durationDays.coerceIn(1, 365)
+        val trackCount = totalDays.coerceAtMost(16)
+        val sampledDays = LinkedHashSet<Int>()
+        for (i in 0 until trackCount) {
+            val offset = if (trackCount == 1) 0 else ((i.toDouble() / (trackCount - 1)) * (totalDays - 1)).toInt()
+            sampledDays.add(wrapDay(window.startDayOfYear + offset))
+        }
+        listOf(DAY_MARCH_EQUINOX, DAY_JUNE_SOLSTICE, DAY_SEPT_EQUINOX, DAY_DEC_SOLSTICE).forEach { milestone ->
+            if (isDayInWindow(milestone, window.startDayOfYear, window.endDayOfYear)) {
+                sampledDays.add(milestone)
+            }
+        }
+
+        val horizonCutoffDeg = if (atmosphere.atmosphericRefraction) -0.25 else 0.0
+        val skyVectors = mutableListOf<Triple<Double, Double, Double>>() // fwdHoriz, rightHoriz, upHoriz
+
+        for (day in sampledDays) {
+            var hour = 0.0
+            while (hour <= 24.0) {
+                val (altDeg, azDeg) = sunPosition(
+                    latitudeDeg = location.latitude,
+                    dayOfYear = day,
+                    solarHour = hour,
+                    applyRefraction = atmosphere.atmosphericRefraction
+                )
+                if (altDeg >= horizonCutoffDeg) {
+                    val altRad = Math.toRadians(altDeg)
+                    val deltaAzRad = Math.toRadians(azDeg - targetAzimuthDeg)
+                    skyVectors.add(
+                        Triple(
+                            cos(altRad) * cos(deltaAzRad),
+                            cos(altRad) * sin(deltaAzRad),
+                            sin(altRad)
+                        )
+                    )
+                }
+                hour += 0.25
+            }
+        }
+
+        val fallbackTilt = computeEphemerisSummary(location.latitude).recommendedTiltDeg
+        if (skyVectors.isEmpty()) return fallbackTilt
+
+        val paperW = metrics.optimalPaperWidthMm
+        val paperH = metrics.optimalPaperHeightMm
+        val focal = metrics.focalLengthMm
+        val halfHorizFovDeg = metrics.horizontalFovDeg / 2.0 + 1e-4
+
+        var bestTilt = fallbackTilt
+        var bestWorstClip = Float.POSITIVE_INFINITY
+        var bestTotalClip = Float.POSITIVE_INFINITY
+        var bestCenterError = Float.POSITIVE_INFINITY
+        var foundAny = false
+
+        for (candidateTilt in -20..60) {
+            val tiltRad = Math.toRadians(candidateTilt.toDouble())
+            val cosTilt = cos(tiltRad)
+            val sinTilt = sin(tiltRad)
+
+            var minV = Float.POSITIVE_INFINITY
+            var maxV = Float.NEGATIVE_INFINITY
+            var projectedCount = 0
+
+            for ((fwdHoriz, rightHoriz, upHoriz) in skyVectors) {
+                val camFwd = fwdHoriz * cosTilt + upHoriz * sinTilt
+                if (camFwd <= 0.05) continue
+
+                val localAzRad = atan2(rightHoriz, camFwd)
+                if (abs(Math.toDegrees(localAzRad)) > halfHorizFovDeg) continue
+
+                val camUp = -fwdHoriz * sinTilt + upHoriz * cosTilt
+                val horizDist = kotlin.math.hypot(camFwd, rightHoriz)
+                val localElevRad = atan2(camUp, horizDist)
+
+                val (u, v) = projectRayOntoPaper(
+                    geometry = config.geometry,
+                    localAzRad = localAzRad,
+                    localElevRad = localElevRad,
+                    focalMm = focal,
+                    paperWidthMm = paperW,
+                    paperHeightMm = paperH,
+                    paperArcDeg = config.paperArcDegrees,
+                    pinholeOffsetMm = config.pinholeVerticalOffsetMm
+                )
+                if (u in 0f..1f) {
+                    if (v < minV) minV = v
+                    if (v > maxV) maxV = v
+                    projectedCount++
+                }
+            }
+
+            if (projectedCount == 0) continue
+
+            val topClip = (-minV).coerceAtLeast(0f)
+            val bottomClip = (maxV - 1f).coerceAtLeast(0f)
+            val worstClip = maxOf(topClip, bottomClip)
+            val totalClip = topClip + bottomClip
+            val centerError = abs(((minV + maxV) * 0.5f) - 0.5f)
+
+            val isBetter = !foundAny ||
+                worstClip < bestWorstClip - 1e-4f ||
+                (abs(worstClip - bestWorstClip) <= 1e-4f && totalClip < bestTotalClip - 1e-4f) ||
+                (abs(worstClip - bestWorstClip) <= 1e-4f && abs(totalClip - bestTotalClip) <= 1e-4f && centerError < bestCenterError)
+
+            if (isBetter) {
+                foundAny = true
+                bestTilt = candidateTilt.toDouble()
+                bestWorstClip = worstClip
+                bestTotalClip = totalClip
+                bestCenterError = centerError
+            }
+        }
+
+        return bestTilt
     }
 
     fun simulateSunTrails(
@@ -438,6 +566,14 @@ object SolarAstronomyEngine {
         } else 0
 
         val ephem = computeEphemerisSummary(location.latitude)
+        val optimalTiltDeg = computeOptimalFramingTiltDeg(
+            config = config,
+            metrics = metrics,
+            location = location,
+            window = window,
+            atmosphere = atmosphere,
+            targetAzimuthDeg = ephem.recommendedAzimuthDeg
+        )
         val framingMsg = when {
             totalVisibleSunSamples == 0 -> "El sol no entra en el encuadre. Orienta hacia ${if (isNorth) "el Sur (180°)" else "el Norte (0°)"}."
             clipsTop && clipsBottom -> "Las trazas exceden el alto del papel. Usa mayor altura o menor focal."
@@ -451,7 +587,7 @@ object SolarAstronomyEngine {
             percentInsideFrame = coveragePct,
             clipsTop = clipsTop,
             clipsBottom = clipsBottom,
-            recommendedTiltDeg = ephem.recommendedTiltDeg,
+            recommendedTiltDeg = optimalTiltDeg,
             framingMessage = framingMsg
         )
     }

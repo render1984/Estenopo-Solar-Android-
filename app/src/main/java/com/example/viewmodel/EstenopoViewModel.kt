@@ -473,14 +473,6 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         val newLocation = GeoLocation(clampedLat, clampedLon, resolvedLabel)
         val ephem = SolarAstronomyEngine.computeEphemerisSummary(clampedLat)
         val current = _uiState.value
-        val newConfig = if (autoOrient) {
-            current.cameraConfig.copy(
-                azimuthDeg = ephem.recommendedAzimuthDeg,
-                tiltDeg = round(ephem.recommendedTiltDeg)
-            )
-        } else {
-            current.cameraConfig
-        }
         val newWindow = if (current.window.type != AstronomicalWindowType.CUSTOM) {
             SolarAstronomyEngine.buildWindowForType(
                 type = current.window.type,
@@ -489,6 +481,23 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             )
         } else {
             current.window
+        }
+        val newConfig = if (autoOrient) {
+            val baseConfig = current.cameraConfig.copy(azimuthDeg = ephem.recommendedAzimuthDeg)
+            val metrics = PinholeOpticsEngine.computeMetrics(baseConfig)
+            val optimalTilt = round(
+                SolarAstronomyEngine.computeOptimalFramingTiltDeg(
+                    config = baseConfig,
+                    metrics = metrics,
+                    location = newLocation,
+                    window = newWindow,
+                    atmosphere = current.atmosphere,
+                    targetAzimuthDeg = ephem.recommendedAzimuthDeg
+                )
+            )
+            baseConfig.copy(tiltDeg = optimalTilt)
+        } else {
+            current.cameraConfig
         }
         _uiState.update { it.copy(selectedMapDeploymentId = null) }
         recalculateAll(newConfig, newLocation, newWindow, current.atmosphere, current.horizonProfile)
@@ -581,13 +590,22 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
     fun autoOrientCameraForLocation() {
         val current = _uiState.value
         val ephem = current.ephemeris
-        val updated = current.cameraConfig.copy(
-            azimuthDeg = ephem.recommendedAzimuthDeg,
-            tiltDeg = round(ephem.recommendedTiltDeg)
+        val baseConfig = current.cameraConfig.copy(azimuthDeg = ephem.recommendedAzimuthDeg)
+        val metrics = PinholeOpticsEngine.computeMetrics(baseConfig)
+        val optimalTilt = round(
+            SolarAstronomyEngine.computeOptimalFramingTiltDeg(
+                config = baseConfig,
+                metrics = metrics,
+                location = current.location,
+                window = current.window,
+                atmosphere = current.atmosphere,
+                targetAzimuthDeg = ephem.recommendedAzimuthDeg
+            )
         )
+        val updated = baseConfig.copy(tiltDeg = optimalTilt)
         recalculateAll(updated, current.location, current.window, current.atmosphere, current.horizonProfile)
         postSnackbar(
-            ViewModelMessages.autoOriented(activeLang(), ephem.isNorthernHemisphere, ephem.recommendedTiltDeg.toInt())
+            ViewModelMessages.autoOriented(activeLang(), ephem.isNorthernHemisphere, optimalTilt.toInt())
         )
     }
 
@@ -1414,6 +1432,7 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
 
             _uiState.update {
                 it.copy(
+                    ephemeris = it.ephemeris.copy(recommendedTiltDeg = curvesPair.second.recommendedTiltDeg),
                     curves = curvesPair.first,
                     coverage = curvesPair.second,
                     domeArcs3D = domeArcs,
