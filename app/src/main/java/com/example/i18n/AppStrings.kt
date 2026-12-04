@@ -263,6 +263,7 @@ interface AppStrings {
     val mapNavigateExternal: String
     val mapOpenInFieldTab: String
     val mapLayerSatellite: String
+    val mapLayerGoogleSatellite: String
     val mapLayerStreet: String
     val mapMissingKeyBanner: String
     val mapApiKeyBtn: String

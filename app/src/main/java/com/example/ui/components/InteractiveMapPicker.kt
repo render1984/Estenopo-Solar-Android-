@@ -6,10 +6,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.WarningAmber
@@ -100,6 +104,7 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sinh
@@ -107,10 +112,25 @@ import kotlin.math.tan
 
 enum class MapLayerMode {
     SATELLITE,
+    GOOGLE_SATELLITE,
     STREET;
+
+    val isGoogleLayer: Boolean
+        get() = this == GOOGLE_SATELLITE || this == STREET
+
+    val isSatelliteLayer: Boolean
+        get() = this == SATELLITE || this == GOOGLE_SATELLITE
+
+    val googleMapType: String
+        get() = when (this) {
+            GOOGLE_SATELLITE -> "satellite"
+            STREET -> "roadmap"
+            SATELLITE -> ""
+        }
 
     fun label(strings: AppStrings): String = when (this) {
         SATELLITE -> strings.mapLayerSatellite
+        GOOGLE_SATELLITE -> strings.mapLayerGoogleSatellite
         STREET -> strings.mapLayerStreet
     }
 }
@@ -137,9 +157,13 @@ private object MapTileCache {
     ): String {
         return when (layerMode) {
             MapLayerMode.SATELLITE -> "esri_sat"
+            MapLayerMode.GOOGLE_SATELLITE -> {
+                val trimmed = googleMapsApiKey.trim()
+                if (trimmed.isEmpty()) "gmaps_sat_none" else "gmaps_sat_${language.code}_${trimmed.hashCode()}"
+            }
             MapLayerMode.STREET -> {
                 val trimmed = googleMapsApiKey.trim()
-                if (trimmed.isEmpty()) "gmaps_none" else "gmaps_${language.code}_${trimmed.hashCode()}"
+                if (trimmed.isEmpty()) "gmaps_road_none" else "gmaps_road_${language.code}_${trimmed.hashCode()}"
             }
         }
     }
@@ -176,12 +200,19 @@ private object MapTileCache {
                             TileLoadResult.Success(cacheKey, img)
                         }
                     }
+                    MapLayerMode.GOOGLE_SATELLITE,
                     MapLayerMode.STREET -> {
                         val cleanedKey = googleMapsApiKey.trim()
                         if (cleanedKey.isEmpty()) {
                             return@withContext TileLoadResult.Error(strings.mapMissingKeyBanner)
                         }
-                        when (val sessionRes = GoogleMapTilesHelper.getOrCreateSession(client, cleanedKey, language)) {
+                        val mapType = layerMode.googleMapType
+                        when (val sessionRes = GoogleMapTilesHelper.getOrCreateSession(
+                            client = client,
+                            apiKey = cleanedKey,
+                            appLanguage = language,
+                            mapType = mapType
+                        )) {
                             is GoogleSessionResult.Error -> TileLoadResult.Error(sessionRes.message)
                             is GoogleSessionResult.Success -> {
                                 val tileUrl = GoogleMapTilesHelper.build2dTileUrl(
@@ -197,7 +228,7 @@ private object MapTileCache {
                                     .build()
                                 client.newCall(req).execute().use { resp ->
                                     if (resp.code == 401 || resp.code == 403) {
-                                        GoogleMapTilesHelper.invalidateSession(cleanedKey)
+                                        GoogleMapTilesHelper.invalidateSession(cleanedKey, mapType = mapType)
                                         val errBody = resp.body?.string()
                                         return@withContext TileLoadResult.Error(
                                             GoogleMapTilesHelper.parseApiErrorMessage(errBody, resp.code, language)
@@ -226,25 +257,25 @@ private const val TILE_PX = 256.0
 private const val MIN_MAP_ZOOM = 2
 private const val MAX_MAP_ZOOM = 18
 
-private fun lonToWorldX(lon: Double, zoom: Int): Double {
+private fun lonToWorldX(lon: Double, zoom: Double): Double {
     val n = 2.0.pow(zoom)
     return ((lon + 180.0) / 360.0) * n * TILE_PX
 }
 
-private fun latToWorldY(lat: Double, zoom: Int): Double {
+private fun latToWorldY(lat: Double, zoom: Double): Double {
     val clamped = lat.coerceIn(-85.0, 85.0)
     val rad = Math.toRadians(clamped)
     val n = 2.0.pow(zoom)
     return (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0 * n * TILE_PX
 }
 
-private fun worldXToLon(worldX: Double, zoom: Int): Double {
+private fun worldXToLon(worldX: Double, zoom: Double): Double {
     val n = 2.0.pow(zoom) * TILE_PX
     val wrapped = ((worldX % n) + n) % n
     return (wrapped / n) * 360.0 - 180.0
 }
 
-private fun worldYToLat(worldY: Double, zoom: Int): Double {
+private fun worldYToLat(worldY: Double, zoom: Double): Double {
     val n = 2.0.pow(zoom) * TILE_PX
     val clamped = worldY.coerceIn(0.0, n)
     val latRad = atan(sinh(PI * (1.0 - 2.0 * clamped / n)))
@@ -278,19 +309,21 @@ fun InteractiveSolarMapPicker(
     val latestDeployed by rememberUpdatedState(deployedCameras)
     val latestOnSelectDeployment by rememberUpdatedState(onSelectDeployment)
     val latestOnCoordSelected by rememberUpdatedState(onCoordinateSelected)
-    var zoom by rememberSaveable { mutableIntStateOf(5) }
+    var zoomFloat by rememberSaveable { mutableDoubleStateOf(5.0) }
+    val tileZoom = round(zoomFloat).toInt().coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+    val renderedTilePx = TILE_PX * 2.0.pow(zoomFloat - tileZoom)
     var centerLat by remember { mutableDoubleStateOf(selectedLatitude) }
     var centerLon by remember { mutableDoubleStateOf(selectedLongitude) }
     var canvasWidth by remember { mutableIntStateOf(0) }
     var canvasHeight by remember { mutableIntStateOf(0) }
     var googleMapsError by remember(googleMapsApiKey, layerMode, activeLang) { mutableStateOf<String?>(null) }
 
-    // Recenter viewport if coordinates move outside visible canvas (e.g. GPS or manual input)
-    LaunchedEffect(selectedLatitude, selectedLongitude, zoom, canvasWidth, canvasHeight) {
-        val cx = lonToWorldX(centerLon, zoom)
-        val cy = latToWorldY(centerLat, zoom)
-        val px = lonToWorldX(selectedLongitude, zoom)
-        val py = latToWorldY(selectedLatitude, zoom)
+    // Recenter viewport if selected coordinate moves outside visible canvas (e.g. GPS or manual input)
+    LaunchedEffect(selectedLatitude, selectedLongitude, canvasWidth, canvasHeight) {
+        val cx = lonToWorldX(centerLon, zoomFloat)
+        val cy = latToWorldY(centerLat, zoomFloat)
+        val px = lonToWorldX(selectedLongitude, zoomFloat)
+        val py = latToWorldY(selectedLatitude, zoomFloat)
         val halfW = (if (canvasWidth > 0) canvasWidth else 800) * 0.45
         val halfH = (if (canvasHeight > 0) canvasHeight else 520) * 0.45
         if (kotlin.math.abs(px - cx) > halfW || kotlin.math.abs(py - cy) > halfH) {
@@ -302,31 +335,31 @@ fun InteractiveSolarMapPicker(
     val loadedTiles = remember { mutableStateMapOf<String, ImageBitmap>() }
     val activePrefix = MapTileCache.tileCachePrefix(layerMode, googleMapsApiKey, activeLang)
 
-    val centerWorldX = lonToWorldX(centerLon, zoom)
-    val centerWorldY = latToWorldY(centerLat, zoom)
+    val centerWorldX = lonToWorldX(centerLon, zoomFloat)
+    val centerWorldY = latToWorldY(centerLat, zoomFloat)
     val halfW = (if (canvasWidth > 0) canvasWidth else 800) / 2.0
     val halfH = (if (canvasHeight > 0) canvasHeight else 520) / 2.0
-    val maxTileIdx = (1 shl zoom) - 1
+    val maxTileIdx = (1 shl tileZoom) - 1
 
-    val minTileX = floor((centerWorldX - halfW) / TILE_PX).toInt()
-    val maxTileX = ceil((centerWorldX + halfW) / TILE_PX).toInt()
-    val minTileY = floor((centerWorldY - halfH) / TILE_PX).toInt().coerceIn(0, maxTileIdx)
-    val maxTileY = ceil((centerWorldY + halfH) / TILE_PX).toInt().coerceIn(0, maxTileIdx)
+    val minTileX = floor((centerWorldX - halfW) / renderedTilePx).toInt()
+    val maxTileX = ceil((centerWorldX + halfW) / renderedTilePx).toInt()
+    val minTileY = floor((centerWorldY - halfH) / renderedTilePx).toInt().coerceIn(0, maxTileIdx)
+    val maxTileY = ceil((centerWorldY + halfH) / renderedTilePx).toInt().coerceIn(0, maxTileIdx)
 
-    val visibleTileKeys = remember(zoom, minTileX, maxTileX, minTileY, maxTileY, activePrefix) {
+    val visibleTileKeys = remember(tileZoom, minTileX, maxTileX, minTileY, maxTileY, activePrefix) {
         buildList {
-            val totalTiles = 1 shl zoom
+            val totalTiles = 1 shl tileZoom
             for (ty in minTileY..maxTileY) {
                 for (tx in minTileX..maxTileX) {
                     val normX = ((tx % totalTiles) + totalTiles) % totalTiles
-                    add(Triple(zoom, normX, ty))
+                    add(Triple(tileZoom, normX, ty))
                 }
             }
         }
     }
 
     LaunchedEffect(visibleTileKeys, activePrefix, googleMapsApiKey, layerMode, activeLang) {
-        if (layerMode == MapLayerMode.STREET && googleMapsApiKey.isBlank()) {
+        if (layerMode.isGoogleLayer && googleMapsApiKey.isBlank()) {
             googleMapsError = strings.mapMissingKeyBanner
             return@LaunchedEffect
         }
@@ -360,14 +393,14 @@ fun InteractiveSolarMapPicker(
         }
         if (anyLoaded) {
             googleMapsError = null
-        } else if (firstError != null && layerMode == MapLayerMode.STREET) {
+        } else if (firstError != null && layerMode.isGoogleLayer) {
             googleMapsError = firstError
         }
     }
 
-    val isDarkCanvasBackground = isDarkStyle || layerMode == MapLayerMode.SATELLITE
+    val isDarkCanvasBackground = isDarkStyle || layerMode.isSatelliteLayer
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.height(330.dp))
@@ -382,15 +415,16 @@ fun InteractiveSolarMapPicker(
                 canvasHeight = it.height
             }
             .testTag("interactive_map_canvas")
-            .pointerInput(zoom, centerLat, centerLon, canvasWidth, canvasHeight) {
+            .pointerInput(Unit) {
                 detectTapGestures { tapOffset ->
                     val hitRadiusPx = 28.dp.toPx()
-                    val cxW = lonToWorldX(centerLon, zoom)
-                    val cyW = latToWorldY(centerLat, zoom)
-                    val worldSpan = (1 shl zoom) * TILE_PX
+                    val currentZoom = zoomFloat
+                    val cxW = lonToWorldX(centerLon, currentZoom)
+                    val cyW = latToWorldY(centerLat, currentZoom)
+                    val worldSpan = 2.0.pow(currentZoom) * TILE_PX
                     val tappedDep = latestDeployed.firstOrNull { dep ->
-                        val dwx = lonToWorldX(dep.longitude, zoom)
-                        val dwy = latToWorldY(dep.latitude, zoom)
+                        val dwx = lonToWorldX(dep.longitude, currentZoom)
+                        val dwy = latToWorldY(dep.latitude, currentZoom)
                         var ddx = dwx - cxW
                         if (ddx > worldSpan / 2.0) ddx -= worldSpan
                         if (ddx < -worldSpan / 2.0) ddx += worldSpan
@@ -403,49 +437,74 @@ fun InteractiveSolarMapPicker(
                     } else {
                         val tapWorldX = cxW + (tapOffset.x - size.width / 2.0)
                         val tapWorldY = cyW + (tapOffset.y - size.height / 2.0)
-                        val newLat = worldYToLat(tapWorldY, zoom)
-                        val newLon = worldXToLon(tapWorldX, zoom)
+                        val newLat = worldYToLat(tapWorldY, currentZoom)
+                        val newLon = worldXToLon(tapWorldX, currentZoom)
                         latestOnCoordSelected(newLat, newLon)
                     }
                 }
             }
-            .pointerInput(zoom) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    val newWorldX = lonToWorldX(centerLon, zoom) - dragAmount.x
-                    val newWorldY = latToWorldY(centerLat, zoom) - dragAmount.y
-                    centerLon = worldXToLon(newWorldX, zoom)
-                    centerLat = worldYToLat(newWorldY, zoom)
+            .pointerInput(Unit) {
+                detectTransformGestures { centroid, pan, gestureZoom, _ ->
+                    val prevZoom = zoomFloat
+                    val zoomDelta = if (gestureZoom > 0f && gestureZoom != 1f) {
+                        ln(gestureZoom.toDouble()) / ln(2.0)
+                    } else 0.0
+                    val nextZoom = (prevZoom + zoomDelta).coerceIn(
+                        MIN_MAP_ZOOM.toDouble(),
+                        MAX_MAP_ZOOM.toDouble()
+                    )
+                    val actualScale = 2.0.pow(nextZoom - prevZoom)
+
+                    val wPx = if (canvasWidth > 0) canvasWidth.toDouble() else size.width.toDouble()
+                    val hPx = if (canvasHeight > 0) canvasHeight.toDouble() else size.height.toDouble()
+                    val prevCx = lonToWorldX(centerLon, prevZoom)
+                    val prevCy = latToWorldY(centerLat, prevZoom)
+                    val focusX = centroid.x.toDouble() - wPx / 2.0
+                    val focusY = centroid.y.toDouble() - hPx / 2.0
+
+                    val nextCx = (prevCx + focusX) * actualScale - focusX - pan.x.toDouble()
+                    val nextCy = (prevCy + focusY) * actualScale - focusY - pan.y.toDouble()
+
+                    zoomFloat = nextZoom
+                    centerLon = worldXToLon(nextCx, nextZoom)
+                    centerLat = worldYToLat(nextCy, nextZoom)
                 }
             }
     ) {
+        val isWideMapOverlay = maxWidth >= 460.dp
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val cxWorld = lonToWorldX(centerLon, zoom)
-            val cyWorld = latToWorldY(centerLat, zoom)
-            val totalTiles = 1 shl zoom
+            val cxWorld = lonToWorldX(centerLon, zoomFloat)
+            val cyWorld = latToWorldY(centerLat, zoomFloat)
+            val totalTiles = 1 shl tileZoom
 
             clipRect {
                 // 1. Draw raster tiles (with parent-tile fallback while zooming/loading)
                 for (ty in minTileY..maxTileY) {
                     for (tx in minTileX..maxTileX) {
                         val normX = ((tx % totalTiles) + totalTiles) % totalTiles
-                        val key = "$activePrefix/$zoom/$normX/$ty"
-                        val screenX = (tx * TILE_PX - cxWorld + w / 2.0).roundToInt()
-                        val screenY = (ty * TILE_PX - cyWorld + h / 2.0).roundToInt()
+                        val key = "$activePrefix/$tileZoom/$normX/$ty"
+                        val screenX = (tx * renderedTilePx - cxWorld + w / 2.0).roundToInt()
+                        val screenY = (ty * renderedTilePx - cyWorld + h / 2.0).roundToInt()
+                        val screenRight = ((tx + 1) * renderedTilePx - cxWorld + w / 2.0).roundToInt()
+                        val screenBottom = ((ty + 1) * renderedTilePx - cyWorld + h / 2.0).roundToInt()
+                        val tileDstW = (screenRight - screenX + 1).coerceAtLeast(1)
+                        val tileDstH = (screenBottom - screenY + 1).coerceAtLeast(1)
+
                         val bmp = loadedTiles[key]
                         if (bmp != null) {
                             drawImage(
                                 image = bmp,
                                 dstOffset = IntOffset(screenX, screenY),
-                                dstSize = IntSize(TILE_PX.toInt() + 1, TILE_PX.toInt() + 1)
+                                dstSize = IntSize(tileDstW, tileDstH)
                             )
                         } else {
-                            // Try parent tile at zoom - 1 or zoom - 2 so high-zoom pans stay smooth
+                            // Try parent tile at tileZoom - 1 or tileZoom - 2 so pinch-zoom/pans stay smooth
                             var drewFallback = false
                             for (dz in 1..2) {
-                                val pz = zoom - dz
+                                val pz = tileZoom - dz
                                 if (pz < MIN_MAP_ZOOM) break
                                 val pScale = 1 shl dz
                                 val pX = normX shr dz
@@ -462,7 +521,7 @@ fun InteractiveSolarMapPicker(
                                         srcOffset = IntOffset(srcX, srcY),
                                         srcSize = IntSize(subPx, subPy),
                                         dstOffset = IntOffset(screenX, screenY),
-                                        dstSize = IntSize(TILE_PX.toInt() + 1, TILE_PX.toInt() + 1)
+                                        dstSize = IntSize(tileDstW, tileDstH)
                                     )
                                     drewFallback = true
                                     break
@@ -472,7 +531,7 @@ fun InteractiveSolarMapPicker(
                                 drawRect(
                                     color = if (isDarkCanvasBackground) Color(0xFF10192B) else Color(0xFFD8E4F0),
                                     topLeft = Offset(screenX.toFloat(), screenY.toFloat()),
-                                    size = Size(TILE_PX.toFloat(), TILE_PX.toFloat()),
+                                    size = Size(tileDstW.toFloat(), tileDstH.toFloat()),
                                     style = Stroke(width = 0.8f)
                                 )
                             }
@@ -481,9 +540,9 @@ fun InteractiveSolarMapPicker(
                 }
 
                 // 2. Astronomical reference parallels (Equator 0°, Tropics ±23.44°)
-                val eqY = (latToWorldY(0.0, zoom) - cyWorld + h / 2.0).toFloat()
-                val tropicNorthY = (latToWorldY(23.44, zoom) - cyWorld + h / 2.0).toFloat()
-                val tropicSouthY = (latToWorldY(-23.44, zoom) - cyWorld + h / 2.0).toFloat()
+                val eqY = (latToWorldY(0.0, zoomFloat) - cyWorld + h / 2.0).toFloat()
+                val tropicNorthY = (latToWorldY(23.44, zoomFloat) - cyWorld + h / 2.0).toFloat()
+                val tropicSouthY = (latToWorldY(-23.44, zoomFloat) - cyWorld + h / 2.0).toFloat()
                 val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
 
                 if (eqY in 0f..h) {
@@ -515,9 +574,9 @@ fun InteractiveSolarMapPicker(
                 }
 
                 // 3. Selected GPS Coordinate Pin + Camera Horizontal FOV Sector
-                val pinWorldX = lonToWorldX(selectedLongitude, zoom)
-                val pinWorldY = latToWorldY(selectedLatitude, zoom)
-                val worldSpan = totalTiles * TILE_PX
+                val pinWorldX = lonToWorldX(selectedLongitude, zoomFloat)
+                val pinWorldY = latToWorldY(selectedLatitude, zoomFloat)
+                val worldSpan = 2.0.pow(zoomFloat) * TILE_PX
                 var dx = pinWorldX - cxWorld
                 if (dx > worldSpan / 2.0) dx -= worldSpan
                 if (dx < -worldSpan / 2.0) dx += worldSpan
@@ -590,8 +649,8 @@ fun InteractiveSolarMapPicker(
 
                 // 4. Deployed Field Camera Markers
                 for (dep in deployedCameras) {
-                    val depWorldX = lonToWorldX(dep.longitude, zoom)
-                    val depWorldY = latToWorldY(dep.latitude, zoom)
+                    val depWorldX = lonToWorldX(dep.longitude, zoomFloat)
+                    val depWorldY = latToWorldY(dep.latitude, zoomFloat)
                     var ddx = depWorldX - cxWorld
                     if (ddx > worldSpan / 2.0) ddx -= worldSpan
                     if (ddx < -worldSpan / 2.0) ddx += worldSpan
@@ -633,49 +692,78 @@ fun InteractiveSolarMapPicker(
             }
         }
 
-        // Top-left live coordinate pill
-        Surface(
-            color = Color(0xCC0A0D14),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(10.dp)
-        ) {
-            Text(
-                text = "LAT ${"%.4f".format(selectedLatitude)}° · LON ${"%.4f".format(selectedLongitude)}°",
-                style = MonoMetricSmall,
-                color = SolarAmber,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-            )
+        // Top HUD: Coords pill + 3-way Layer Switcher (Free Esri Sat | Google Sat | Google Street)
+        val coordPill: @Composable () -> Unit = {
+            Surface(
+                color = Color(0xCC0A0D14),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    text = "LAT ${"%.4f".format(selectedLatitude)}° · LON ${"%.4f".format(selectedLongitude)}°",
+                    style = MonoMetricSmall,
+                    color = SolarAmber,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+        val layerSwitcherPill: @Composable () -> Unit = {
+            Surface(
+                color = Color(0xD80A0D14),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.border(1.dp, Color(0xFF2D3B55), RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    MapLayerPillButton(
+                        label = MapLayerMode.SATELLITE.label(strings),
+                        icon = Icons.Default.Public,
+                        selected = layerMode == MapLayerMode.SATELLITE,
+                        testTag = "map_layer_satellite",
+                        onClick = { onLayerModeChange(MapLayerMode.SATELLITE) }
+                    )
+                    MapLayerPillButton(
+                        label = MapLayerMode.GOOGLE_SATELLITE.label(strings),
+                        icon = Icons.Default.SatelliteAlt,
+                        selected = layerMode == MapLayerMode.GOOGLE_SATELLITE,
+                        testTag = "map_layer_google_satellite",
+                        onClick = { onLayerModeChange(MapLayerMode.GOOGLE_SATELLITE) }
+                    )
+                    MapLayerPillButton(
+                        label = MapLayerMode.STREET.label(strings),
+                        icon = Icons.Default.Map,
+                        selected = layerMode == MapLayerMode.STREET,
+                        testTag = "map_layer_street",
+                        onClick = { onLayerModeChange(MapLayerMode.STREET) }
+                    )
+                }
+            }
         }
 
-        // Top-right Satellite / Google Maps Layer Switcher
-        Surface(
-            color = Color(0xD80A0D14),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(10.dp)
-                .border(1.dp, Color(0xFF2D3B55), RoundedCornerShape(12.dp))
-        ) {
+        if (isWideMapOverlay) {
             Row(
-                modifier = Modifier.padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                MapLayerPillButton(
-                    label = MapLayerMode.SATELLITE.label(strings),
-                    icon = Icons.Default.SatelliteAlt,
-                    selected = layerMode == MapLayerMode.SATELLITE,
-                    testTag = "map_layer_satellite",
-                    onClick = { onLayerModeChange(MapLayerMode.SATELLITE) }
-                )
-                MapLayerPillButton(
-                    label = MapLayerMode.STREET.label(strings),
-                    icon = Icons.Default.Map,
-                    selected = layerMode == MapLayerMode.STREET,
-                    testTag = "map_layer_street",
-                    onClick = { onLayerModeChange(MapLayerMode.STREET) }
-                )
+                coordPill()
+                layerSwitcherPill()
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 10.dp, top = 10.dp, end = 64.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                coordPill()
+                layerSwitcherPill()
             }
         }
 
@@ -765,7 +853,7 @@ fun InteractiveSolarMapPicker(
                     }
                 }
             }
-        } else if (layerMode == MapLayerMode.STREET && googleMapsError != null) {
+        } else if (layerMode.isGoogleLayer && googleMapsError != null) {
             Surface(
                 color = Color(0xEB1B1410),
                 shape = RoundedCornerShape(12.dp),
@@ -808,17 +896,27 @@ fun InteractiveSolarMapPicker(
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 10.dp, top = 16.dp),
+                .padding(end = 10.dp, top = if (isWideMapOverlay) 26.dp else 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             MapControlIconButton(
-                onClick = { zoom = (zoom + 1).coerceAtMost(MAX_MAP_ZOOM) },
+                onClick = {
+                    zoomFloat = (floor(zoomFloat) + 1.0).coerceIn(
+                        MIN_MAP_ZOOM.toDouble(),
+                        MAX_MAP_ZOOM.toDouble()
+                    )
+                },
                 testTag = "map_zoom_in"
             ) {
                 Icon(Icons.Default.Add, contentDescription = strings.mapCdZoomIn, tint = Color.White)
             }
             MapControlIconButton(
-                onClick = { zoom = (zoom - 1).coerceAtLeast(MIN_MAP_ZOOM) },
+                onClick = {
+                    zoomFloat = (ceil(zoomFloat) - 1.0).coerceIn(
+                        MIN_MAP_ZOOM.toDouble(),
+                        MAX_MAP_ZOOM.toDouble()
+                    )
+                },
                 testTag = "map_zoom_out"
             ) {
                 Icon(Icons.Default.Remove, contentDescription = strings.mapCdZoomOut, tint = Color.White)
@@ -880,13 +978,16 @@ fun InteractiveSolarMapPicker(
             Text(
                 text = strings.mapBottomHint,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFD0D9E8)
+                color = Color(0xFFD0D9E8),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
             Text(
-                text = if (layerMode == MapLayerMode.SATELLITE) {
-                    "Z$zoom · Tiles © Esri"
-                } else {
-                    "Z$zoom · © Google Maps"
+                text = when (layerMode) {
+                    MapLayerMode.SATELLITE -> "Z$tileZoom · Tiles © Esri"
+                    MapLayerMode.GOOGLE_SATELLITE -> "Z$tileZoom · Sat © Google"
+                    MapLayerMode.STREET -> "Z$tileZoom · © Google Maps"
                 },
                 style = MonoMetricSmall,
                 color = Color(0xFFCBD5E1)
@@ -908,7 +1009,7 @@ private fun MapLayerPillButton(
             .clip(RoundedCornerShape(9.dp))
             .background(if (selected) SolarAmber else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 7.dp, vertical = 6.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -916,13 +1017,14 @@ private fun MapLayerPillButton(
             imageVector = icon,
             contentDescription = null,
             tint = if (selected) Color(0xFF0A0D14) else Color(0xFFE2E8F0),
-            modifier = Modifier.size(14.dp)
+            modifier = Modifier.size(13.dp)
         )
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.width(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) Color(0xFF0A0D14) else Color(0xFFE2E8F0)
+            color = if (selected) Color(0xFF0A0D14) else Color(0xFFE2E8F0),
+            maxLines = 1
         )
     }
 }

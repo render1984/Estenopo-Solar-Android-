@@ -122,7 +122,7 @@ fun MapLocationScreen(
     var lonText by remember { mutableStateOf("%.4f".format(state.location.longitude)) }
     var layerMode by rememberSaveable { mutableStateOf(MapLayerMode.SATELLITE) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
-    var switchToMapAfterSave by remember { mutableStateOf(false) }
+    var pendingGoogleLayerAfterSave by remember { mutableStateOf<MapLayerMode?>(null) }
     var showFullscreenMap by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.location.latitude, state.location.longitude) {
@@ -163,15 +163,19 @@ fun MapLocationScreen(
     }
 
     val onRequestMapLayerChange: (MapLayerMode) -> Unit = { requestedMode ->
-        if (requestedMode == MapLayerMode.STREET && googleMapsApiKey.isBlank()) {
-            switchToMapAfterSave = true
+        if (requestedMode.isGoogleLayer && googleMapsApiKey.isBlank()) {
+            pendingGoogleLayerAfterSave = requestedMode
             showApiKeyDialog = true
         } else {
             layerMode = requestedMode
         }
     }
     val onOpenKeyDialog: () -> Unit = {
-        switchToMapAfterSave = layerMode == MapLayerMode.STREET
+        pendingGoogleLayerAfterSave = if (layerMode == MapLayerMode.STREET) {
+            MapLayerMode.STREET
+        } else {
+            MapLayerMode.GOOGLE_SATELLITE
+        }
         showApiKeyDialog = true
     }
 
@@ -265,7 +269,7 @@ fun MapLocationScreen(
                 }
                 OutlinedButton(
                     onClick = {
-                        switchToMapAfterSave = true
+                        pendingGoogleLayerAfterSave = MapLayerMode.GOOGLE_SATELLITE
                         showApiKeyDialog = true
                     },
                     shape = RoundedCornerShape(12.dp),
@@ -598,21 +602,21 @@ fun MapLocationScreen(
             initialApiKey = googleMapsApiKey,
             onDismiss = {
                 showApiKeyDialog = false
-                switchToMapAfterSave = false
+                pendingGoogleLayerAfterSave = null
             },
             onSave = { newKey ->
                 onSaveGoogleMapsApiKey(newKey)
                 showApiKeyDialog = false
-                if (switchToMapAfterSave || layerMode == MapLayerMode.STREET) {
-                    layerMode = MapLayerMode.STREET
-                }
-                switchToMapAfterSave = false
+                layerMode = pendingGoogleLayerAfterSave ?: MapLayerMode.GOOGLE_SATELLITE
+                pendingGoogleLayerAfterSave = null
             },
             onClear = {
                 onClearGoogleMapsApiKey()
                 showApiKeyDialog = false
-                switchToMapAfterSave = false
-                layerMode = MapLayerMode.SATELLITE
+                pendingGoogleLayerAfterSave = null
+                if (layerMode.isGoogleLayer) {
+                    layerMode = MapLayerMode.SATELLITE
+                }
             }
         )
     }

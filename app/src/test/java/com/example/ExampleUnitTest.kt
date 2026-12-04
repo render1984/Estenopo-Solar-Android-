@@ -27,6 +27,7 @@ import com.example.service.GoogleMapTilesHelper
 import com.example.service.HistoricalWeatherService
 import com.example.service.PhotoExifHelper
 import com.example.service.PlaceSearchService
+import com.example.ui.components.MapLayerMode
 import com.example.ui.components.ViewerDisplayMode
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -485,6 +486,9 @@ class ExampleUnitTest {
         assertTrue(payload.contains("\"mapType\":\"roadmap\""))
         assertTrue(payload.contains("\"language\":\"es-ES\""))
 
+        val satellitePayload = GoogleMapTilesHelper.buildCreateSessionPayload(mapType = "satellite")
+        assertTrue(satellitePayload.contains("\"mapType\":\"satellite\""))
+
         val sessionUrl = GoogleMapTilesHelper.buildCreateSessionUrl(sampleKey)
         assertEquals(
             "https://tile.googleapis.com/v1/createSession?key=$sampleKey",
@@ -506,11 +510,22 @@ class ExampleUnitTest {
         val parsed = GoogleMapTilesHelper.parseSession(
             body = """{"session":"sess_xyz","expiry":"2000000000"}""",
             apiKey = sampleKey,
-            nowMillis = 1_000_000L
+            nowMillis = 1_000_000L,
+            mapType = "satellite"
         )
         assertNotNull(parsed)
         assertEquals("sess_xyz", parsed!!.sessionToken)
+        assertEquals("satellite", parsed.mapType)
         assertTrue(parsed.expiresAtMillis > 1_000_000L)
+
+        assertFalse(MapLayerMode.SATELLITE.isGoogleLayer)
+        assertTrue(MapLayerMode.SATELLITE.isSatelliteLayer)
+        assertTrue(MapLayerMode.GOOGLE_SATELLITE.isGoogleLayer)
+        assertTrue(MapLayerMode.GOOGLE_SATELLITE.isSatelliteLayer)
+        assertEquals("satellite", MapLayerMode.GOOGLE_SATELLITE.googleMapType)
+        assertTrue(MapLayerMode.STREET.isGoogleLayer)
+        assertFalse(MapLayerMode.STREET.isSatelliteLayer)
+        assertEquals("roadmap", MapLayerMode.STREET.googleMapType)
 
         val errJson = """{"error":{"code":403,"message":"Map Tiles API has not been used"}}"""
         val parsedErr = GoogleMapTilesHelper.parseApiErrorMessage(errJson, 403)
@@ -707,6 +722,9 @@ class ExampleUnitTest {
             assertEquals("compassDirections count for $lang", 4, strings.compassDirections.size)
             assertEquals("compassEight count for $lang", 8, strings.compassEight.size)
             assertEquals("monthNamesShort count for $lang", 12, strings.monthNamesShort.size)
+            assertTrue(strings.mapLayerSatellite.isNotBlank())
+            assertTrue(strings.mapLayerGoogleSatellite.isNotBlank())
+            assertTrue(strings.mapLayerStreet.isNotBlank())
             assertTrue(DomainLocalizer.formatDayOfYear(1, lang).isNotBlank())
             assertTrue(DomainLocalizer.formatDayOfYear(365, lang).isNotBlank())
             assertTrue(DomainLocalizer.compassShortLabel(-45.0, strings).isNotBlank())

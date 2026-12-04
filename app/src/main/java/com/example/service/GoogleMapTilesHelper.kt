@@ -14,7 +14,8 @@ data class GoogleMapSession(
     val apiKey: String,
     val sessionToken: String,
     val expiresAtMillis: Long,
-    val languageTag: String = "es-ES"
+    val languageTag: String = "es-ES",
+    val mapType: String = "roadmap"
 )
 
 sealed class GoogleSessionResult {
@@ -25,7 +26,7 @@ sealed class GoogleSessionResult {
 object GoogleMapTilesHelper {
 
     private val sessionMutex = Mutex()
-    private var cachedSession: GoogleMapSession? = null
+    private val cachedSessions = mutableMapOf<String, GoogleMapSession>()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val sessionFieldRegex = Regex(""""session"\s*:\s*"([^"]+)"""")
     private val expiryStringOrNumRegex = Regex(""""expiry"\s*:\s*"?(\d+)"?""")
@@ -79,7 +80,8 @@ object GoogleMapTilesHelper {
         body: String,
         apiKey: String,
         nowMillis: Long = System.currentTimeMillis(),
-        languageTag: String = "es-ES"
+        languageTag: String = "es-ES",
+        mapType: String = "roadmap"
     ): GoogleMapSession? {
         val token = sessionFieldRegex.find(body)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         if (token.isEmpty()) return null
@@ -93,7 +95,8 @@ object GoogleMapTilesHelper {
             apiKey = apiKey,
             sessionToken = token,
             expiresAtMillis = expiresAtMillis,
-            languageTag = languageTag
+            languageTag = languageTag,
+            mapType = mapType
         )
     }
 
@@ -165,10 +168,21 @@ object GoogleMapTilesHelper {
         }
     }
 
-    suspend fun invalidateSession(apiKey: String? = null) {
+    suspend fun invalidateSession(apiKey: String? = null, mapType: String? = null) {
         sessionMutex.withLock {
-            if (apiKey == null || cachedSession?.apiKey == apiKey.trim()) {
-                cachedSession = null
+            if (apiKey == null && mapType == null) {
+                cachedSessions.clear()
+            } else {
+                val cleaned = apiKey?.trim()
+                val iterator = cachedSessions.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next().value
+                    val keyMatches = cleaned == null || entry.apiKey == cleaned
+                    val typeMatches = mapType == null || entry.mapType == mapType
+                    if (keyMatches && typeMatches) {
+                        iterator.remove()
+                    }
+                }
             }
         }
     }
@@ -176,10 +190,12 @@ object GoogleMapTilesHelper {
     suspend fun getOrCreateSession(
         client: OkHttpClient,
         apiKey: String,
-        appLanguage: AppLanguage = AppLanguage.ES
+        appLanguage: AppLanguage = AppLanguage.ES,
+        mapType: String = "roadmap"
     ): GoogleSessionResult {
         val lang = AppLanguage.resolve(appLanguage)
         val cleanedKey = apiKey.trim()
+        val normalizedMapType = mapType.trim().ifEmpty { "roadmap" }
         if (cleanedKey.isEmpty()) {
             val missingMsg = when (lang) {
                 AppLanguage.EN -> "Google Maps API Key is missing."
@@ -193,20 +209,21 @@ object GoogleMapTilesHelper {
 
         val bcp47 = lang.bcp47Tag.ifBlank { "en-US" }
         val region = lang.mapsRegion
+        val cacheKey = "$cleanedKey|$normalizedMapType|$bcp47"
 
         return sessionMutex.withLock {
             val now = System.currentTimeMillis()
-            val current = cachedSession
-            if (current != null &&
-                current.apiKey == cleanedKey &&
-                current.languageTag == bcp47 &&
-                now < current.expiresAtMillis
-            ) {
+            val current = cachedSessions[cacheKey]
+            if (current != null && now < current.expiresAtMillis) {
                 return@withLock GoogleSessionResult.Success(current)
             }
 
             try {
-                val payload = buildCreateSessionPayload(language = bcp47, region = region)
+                val payload = buildCreateSessionPayload(
+                    mapType = normalizedMapType,
+                    language = bcp47,
+                    region = region
+                )
                 val requestBody = payload.toRequestBody(jsonMediaType)
                 val request = Request.Builder()
                     .url(buildCreateSessionUrl(cleanedKey))
@@ -218,16 +235,22 @@ object GoogleMapTilesHelper {
                 client.newCall(request).execute().use { response ->
                     val bodyStr = response.body?.string()
                     if (!response.isSuccessful || bodyStr.isNullOrBlank()) {
-                        cachedSession = null
+                        cachedSessions.remove(cacheKey)
                         return@withLock GoogleSessionResult.Error(
                             message = parseApiErrorMessage(bodyStr, response.code, lang),
                             httpCode = response.code
                         )
                     }
 
-                    val parsed = parseSession(bodyStr, cleanedKey, now, languageTag = bcp47)
+                    val parsed = parseSession(
+                        body = bodyStr,
+                        apiKey = cleanedKey,
+                        nowMillis = now,
+                        languageTag = bcp47,
+                        mapType = normalizedMapType
+                    )
                     if (parsed == null) {
-                        cachedSession = null
+                        cachedSessions.remove(cacheKey)
                         val unexpectedMsg = when (lang) {
                             AppLanguage.EN -> "Unexpected response while creating Google Maps session."
                             AppLanguage.FR -> "Réponse inattendue lors de la création de session Google Maps."
@@ -240,7 +263,7 @@ object GoogleMapTilesHelper {
                             httpCode = response.code
                         )
                     }
-                    cachedSession = parsed
+                    cachedSessions[cacheKey] = parsed
                     GoogleSessionResult.Success(parsed)
                 }
             } catch (e: Exception) {
