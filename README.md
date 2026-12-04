@@ -14,29 +14,6 @@
 
 ---
 
-## 📸 Capturas de la aplicación
-
-<div align="center">
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/simulador_3d.jpg" alt="Simulador Solar 3D y Orientación Automática" width="240"/><br/>
-      <sub><b>Simulador 3D y Orientación</b></sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/foto_horizonte.jpg" alt="Superposición EXIF sobre Foto y Horizonte" width="240"/><br/>
-      <sub><b>Foto Real EXIF y Horizonte</b></sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/mapa_satelite.jpg" alt="Mapa Satélite Dual y Cámaras en Campo" width="240"/><br/>
-      <sub><b>Mapa Satélite Dual y GPS</b></sub>
-    </td>
-  </tr>
-</table>
-</div>
-
----
-
 ## ✨ Características principales
 
 | Área | Funcionalidad |
