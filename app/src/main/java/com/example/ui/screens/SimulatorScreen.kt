@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,6 +75,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -94,20 +97,25 @@ import com.example.domain.WindowClimateSummary
 import com.example.i18n.DomainLocalizer
 import com.example.i18n.LocalAppLanguage
 import com.example.i18n.LocalAppStrings
+import com.example.i18n.ViewModelMessages
+import com.example.service.ImageExportHelper
 import com.example.service.OrientationSensorHelper
 import com.example.service.PhotoExifHelper
 import com.example.ui.components.Camera3DViewMode
 import com.example.ui.components.ExpandedVisualizationDialog
 import com.example.ui.components.PhotoTouchMode
 import com.example.ui.components.RegisterFieldDeploymentDialog
+import com.example.ui.components.SolarDome3DCaptureController
 import com.example.ui.components.SolarVisualizationCard
 import com.example.ui.components.ViewerDisplayMode
 import com.example.ui.components.compassShortLabel
+import com.example.ui.components.rememberSolarDome3DCaptureController
 import com.example.ui.theme.CelestialCyan
 import com.example.ui.theme.MonoMetricMedium
 import com.example.ui.theme.MonoMetricSmall
 import com.example.ui.theme.SolarAmber
 import com.example.viewmodel.EstenopoUiState
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -134,23 +142,94 @@ fun SimulatorScreen(
     onClearPhotoOverlay: () -> Unit,
     onRegisterDeployment: (spotName: String, durationDays: Int, scheduleReminder: Boolean, notes: String, spotPhotoUri: String) -> Unit,
     onOpenPdfExport: () -> Unit,
+    onToggleNegativePaper: () -> Unit,
+    onSelectViewMode3D: (Camera3DViewMode) -> Unit,
+    onRenderVisualizationBitmap: suspend (ViewerDisplayMode, Boolean, Camera3DViewMode, Bitmap?) -> Bitmap?,
+    onSaveBitmapToGallery: suspend (Bitmap, ViewerDisplayMode) -> String,
+    onSaveBitmapToUri: (Uri, Bitmap, (String) -> Unit) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val activeLang = LocalAppLanguage.current
     val strings = LocalAppStrings.current
+    val coroutineScope = rememberCoroutineScope()
     val hasSensors = remember(context) { OrientationSensorHelper.hasOrientationSensors(context) }
 
     var displayMode by rememberSaveable { mutableStateOf(ViewerDisplayMode.SIM_3D) }
     var photoTouchMode by rememberSaveable { mutableStateOf(PhotoTouchMode.ALIGN_TRAILS) }
-    var showNegativePaper by rememberSaveable { mutableStateOf(false) }
     var showExpandedViewer by rememberSaveable { mutableStateOf(false) }
-    var viewMode3D by rememberSaveable { mutableStateOf(Camera3DViewMode.ORBIT) }
     var autoRotate3D by rememberSaveable { mutableStateOf(false) }
     var liveCompassActive by rememberSaveable { mutableStateOf(false) }
     var showHorizonEditor by rememberSaveable { mutableStateOf(false) }
     var showRegisterDialog by remember { mutableStateOf(false) }
     var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+
+    val inlineCaptureController3D = rememberSolarDome3DCaptureController()
+    var pendingExportBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingExportFeedback by remember { mutableStateOf<(String) -> Unit>({}) }
+    var isExportingImage by remember { mutableStateOf(false) }
+
+    val createImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/png")
+    ) { uri ->
+        val bmp = pendingExportBitmap
+        val feedbackCb = pendingExportFeedback
+        pendingExportBitmap = null
+        pendingExportFeedback = {}
+        if (uri != null && bmp != null) {
+            onSaveBitmapToUri(uri, bmp, feedbackCb)
+        } else if (bmp != null && !bmp.isRecycled) {
+            bmp.recycle()
+        }
+    }
+
+    val handleDownloadImage: (
+        ViewerDisplayMode,
+        Boolean,
+        Camera3DViewMode,
+        SolarDome3DCaptureController?,
+        (String) -> Unit
+    ) -> Unit = { targetMode, isNegative, targetViewMode3D, controller3D, onFeedback ->
+        if (!isExportingImage) {
+            isExportingImage = true
+            val finalizeBitmap: (Bitmap?) -> Unit = { capturedGlBitmap ->
+                coroutineScope.launch {
+                    try {
+                        val bmp = onRenderVisualizationBitmap(
+                            targetMode,
+                            isNegative,
+                            targetViewMode3D,
+                            capturedGlBitmap
+                        )
+                        if (bmp == null) {
+                            onFeedback(ViewModelMessages.photoRequiredForDownload(activeLang))
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val msg = onSaveBitmapToGallery(bmp, targetMode)
+                            onFeedback(msg)
+                        } else {
+                            if (pendingExportBitmap?.isRecycled == false) {
+                                pendingExportBitmap?.recycle()
+                            }
+                            pendingExportBitmap = bmp
+                            pendingExportFeedback = onFeedback
+                            createImageLauncher.launch(
+                                ImageExportHelper.buildSuggestedFilename(targetMode, state.cameraConfig.name)
+                            )
+                        }
+                    } finally {
+                        isExportingImage = false
+                    }
+                }
+            }
+            if (targetMode == ViewerDisplayMode.SIM_3D && controller3D != null) {
+                controller3D.captureSnapshot { glBmp ->
+                    finalizeBitmap(glBmp)
+                }
+            } else {
+                finalizeBitmap(null)
+            }
+        }
+    }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -221,8 +300,8 @@ fun SimulatorScreen(
     fun HeroVisualization(isCompactHeight: Boolean) {
         SolarVisualizationCard(
             mode = displayMode,
-            showNegativePaper = showNegativePaper,
-            onToggleNegativePaper = { showNegativePaper = !showNegativePaper },
+            showNegativePaper = state.paperNegativeView,
+            onToggleNegativePaper = onToggleNegativePaper,
             onExpandClick = { showExpandedViewer = true },
             config = state.cameraConfig,
             metrics = state.metrics,
@@ -254,10 +333,19 @@ fun SimulatorScreen(
                 }
             },
             onHorizonStrokeFinished = onCalibrateHorizonFromPhoto,
-            viewMode3D = viewMode3D,
+            viewMode3D = state.viewMode3D,
             autoRotate3D = autoRotate3D,
-            onSelectViewMode3D = { viewMode3D = it },
+            onSelectViewMode3D = onSelectViewMode3D,
             onToggleAutoRotate3D = { autoRotate3D = !autoRotate3D },
+            onDownloadImage = {
+                handleDownloadImage(
+                    displayMode,
+                    state.paperNegativeView,
+                    state.viewMode3D,
+                    inlineCaptureController3D
+                ) { /* snackbar handled by ViewModel */ }
+            },
+            captureController3D = inlineCaptureController3D,
             isCompactHeight = isCompactHeight
         )
     }
@@ -787,8 +875,8 @@ fun SimulatorScreen(
     if (showExpandedViewer) {
         ExpandedVisualizationDialog(
             initialMode = displayMode,
-            initialNegative = showNegativePaper,
-            initialViewMode3D = viewMode3D,
+            initialNegative = state.paperNegativeView,
+            initialViewMode3D = state.viewMode3D,
             initialAutoRotate3D = autoRotate3D,
             initialPhotoTouchMode = photoTouchMode,
             config = state.cameraConfig,
@@ -819,6 +907,9 @@ fun SimulatorScreen(
                 }
             },
             onHorizonStrokeFinished = onCalibrateHorizonFromPhoto,
+            onDownloadImage = { dMode, dNeg, dViewMode, dCtrl, onFeedback ->
+                handleDownloadImage(dMode, dNeg, dViewMode, dCtrl, onFeedback)
+            },
             onDismiss = { showExpandedViewer = false }
         )
     }

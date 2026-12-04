@@ -10,6 +10,8 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import androidx.compose.foundation.background
@@ -97,13 +99,33 @@ enum class Camera3DViewMode {
     }
 }
 
-private data class Scene3DSnapshot(
+internal data class Scene3DSnapshot(
     val config: CameraConfig,
     val metrics: OpticsMetrics,
     val domeArcs: List<SolarDomeArc3D>,
     val horizonProfile: HorizonObstructionProfile,
     val sunRaySample: SunRaySample3D?
 )
+
+class SolarDome3DCaptureController internal constructor() {
+    @Volatile internal var renderer: SolarDome3DRenderer? = null
+    @Volatile internal var glView: GLSurfaceView? = null
+
+    fun captureSnapshot(onCaptured: (Bitmap?) -> Unit) {
+        val r = renderer
+        val v = glView
+        if (r == null || v == null) {
+            onCaptured(null)
+            return
+        }
+        r.requestNextFrameCapture(onCaptured)
+        v.requestRender()
+    }
+}
+
+@Composable
+fun rememberSolarDome3DCaptureController(): SolarDome3DCaptureController =
+    remember { SolarDome3DCaptureController() }
 
 @Composable
 fun SolarDome3DCanvas(
@@ -122,13 +144,25 @@ fun SolarDome3DCanvas(
     onSelectViewMode: (Camera3DViewMode) -> Unit,
     modifier: Modifier = Modifier,
     overlayTopPadding: Dp = 0.dp,
-    overlayBottomPadding: Dp = 0.dp
+    overlayBottomPadding: Dp = 0.dp,
+    captureController: SolarDome3DCaptureController? = null
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeLang = LocalAppLanguage.current
     val strings = LocalAppStrings.current
     val renderer = remember { SolarDome3DRenderer() }
     var glViewRef by remember { mutableStateOf<GLSurfaceView?>(null) }
+
+    DisposableEffect(captureController, renderer, glViewRef) {
+        captureController?.renderer = renderer
+        captureController?.glView = glViewRef
+        onDispose {
+            if (captureController?.renderer === renderer) {
+                captureController.renderer = null
+                captureController.glView = null
+            }
+        }
+    }
 
     var yawOffsetDeg by remember { mutableFloatStateOf(28f) }
     var pitchDeg by remember { mutableFloatStateOf(26f) }
@@ -235,6 +269,8 @@ fun SolarDome3DCanvas(
                     }
                 ).also { view ->
                     glViewRef = view
+                    captureController?.renderer = renderer
+                    captureController?.glView = view
                     renderer.updateScene(
                         Scene3DSnapshot(
                             config = config,
@@ -250,6 +286,8 @@ fun SolarDome3DCanvas(
             },
             update = { view ->
                 glViewRef = view
+                captureController?.renderer = renderer
+                captureController?.glView = view
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -696,7 +734,7 @@ private class GpuVboHandle {
     }
 }
 
-private class SolarDome3DRenderer : GLSurfaceView.Renderer {
+internal class SolarDome3DRenderer : GLSurfaceView.Renderer {
 
     private companion object {
         const val DOME_RADIUS = 10.0f
@@ -712,6 +750,12 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
     private val viewMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
     private var viewportAspect = 1.5f
+    @Volatile private var viewportWidth = 0
+    @Volatile private var viewportHeight = 0
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val captureLock = Any()
+    private val pendingCaptureCallbacks = mutableListOf<(Bitmap?) -> Unit>()
 
     @Volatile private var cameraMode = Camera3DViewMode.ORBIT
     @Volatile private var yawOffsetDeg = 28f
@@ -788,6 +832,12 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
         lastFrameNanos = System.nanoTime()
     }
 
+    fun requestNextFrameCapture(callback: (Bitmap?) -> Unit) {
+        synchronized(captureLock) {
+            pendingCaptureCallbacks.add(callback)
+        }
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         glReady = false
         runCatching {
@@ -842,6 +892,8 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
         runCatching {
             val safeW = width.coerceAtLeast(1)
             val safeH = height.coerceAtLeast(1)
+            viewportWidth = safeW
+            viewportHeight = safeH
             GLES20.glViewport(0, 0, safeW, safeH)
             viewportAspect = (safeW.toFloat() / safeH.toFloat()).coerceIn(0.1f, 10f)
         }
@@ -850,7 +902,10 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
     override fun onDrawFrame(gl: GL10?) {
         runCatching {
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-            if (!glReady) return
+            if (!glReady) {
+                drainCaptureCallbacksWith(null)
+                return
+            }
 
             val snap = pendingSnapshot
             if (snap != null) {
@@ -905,6 +960,60 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
 
             // 6. Cardinal N/E/S/O compass badges
             drawCompassLabels()
+
+            if (hasPendingCaptures()) {
+                val captured = captureFramebufferBitmap()
+                drainCaptureCallbacksWith(captured)
+            }
+        }.onFailure {
+            drainCaptureCallbacksWith(null)
+        }
+    }
+
+    private fun hasPendingCaptures(): Boolean = synchronized(captureLock) {
+        pendingCaptureCallbacks.isNotEmpty()
+    }
+
+    private fun drainCaptureCallbacksWith(bitmap: Bitmap?) {
+        val callbacks = synchronized(captureLock) {
+            if (pendingCaptureCallbacks.isEmpty()) emptyList()
+            else pendingCaptureCallbacks.toList().also { pendingCaptureCallbacks.clear() }
+        }
+        if (callbacks.isNotEmpty()) {
+            mainHandler.post {
+                callbacks.forEach { it(bitmap) }
+            }
+        }
+    }
+
+    private fun captureFramebufferBitmap(): Bitmap? {
+        val w = viewportWidth
+        val h = viewportHeight
+        if (w <= 0 || h <= 0) return null
+        return try {
+            GLES20.glFinish()
+            val rawBytes = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            rawBytes.position(0)
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, rawBytes)
+            val rgba = ByteArray(w * h * 4)
+            rawBytes.position(0)
+            rawBytes.get(rgba)
+            val pixels = IntArray(w * h)
+            for (y in 0 until h) {
+                val srcRowOffset = y * w * 4
+                val dstRowOffset = (h - 1 - y) * w
+                for (x in 0 until w) {
+                    val i = srcRowOffset + x * 4
+                    val r = rgba[i].toInt() and 0xFF
+                    val g = rgba[i + 1].toInt() and 0xFF
+                    val b = rgba[i + 2].toInt() and 0xFF
+                    val a = rgba[i + 3].toInt() and 0xFF
+                    pixels[dstRowOffset + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+        } catch (_: Throwable) {
+            null
         }
     }
 

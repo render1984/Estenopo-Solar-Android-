@@ -15,16 +15,24 @@ import com.example.domain.ContainerGeometry
 import com.example.domain.GeoLocation
 import com.example.domain.HorizonObstructionProfile
 import com.example.domain.PaperType
+import com.example.domain.PhotoExifMetadata
+import com.example.domain.PhotoOverlayState
 import com.example.domain.PinholeOpticsEngine
 import com.example.domain.SolarAstronomyEngine
+import com.example.domain.SolarCoverageStats
 import com.example.domain.StandardDarkroomSheet
 import com.example.i18n.AppLanguage
 import com.example.i18n.DomainLocalizer
 import com.example.i18n.ExposureSeedLocalizer
 import com.example.i18n.OpticsLocalizer
+import com.example.i18n.ViewModelMessages
+import com.example.i18n.pdfStringsFor
 import com.example.i18n.stringsFor
 import com.example.service.GoogleMapTilesHelper
 import com.example.service.HistoricalWeatherService
+import com.example.service.ImageExportHelper
+import com.example.service.PdfBlueprintData
+import com.example.service.PdfReportGenerator
 import com.example.service.PhotoExifHelper
 import com.example.service.PlaceSearchService
 import com.example.ui.components.MapLayerMode
@@ -817,5 +825,125 @@ class ExampleUnitTest {
             targetAzimuthDeg = ephem.recommendedAzimuthDeg
         )
         assertTrue("Expected summerTilt ($summerTilt) > winterTilt ($winterTilt)", summerTilt > winterTilt + 10.0)
+    }
+
+    @Test
+    fun imageExportFilenamesAndPdfPagePlanningWorkAcrossModes() {
+        val paperName = ImageExportHelper.buildSuggestedFilename(ViewerDisplayMode.PAPER_REAL, "Lata Cerveza 500ml!")
+        assertTrue(paperName.startsWith("Estenopo_Lata_Cerveza_500ml_Papel_"))
+        assertTrue(paperName.endsWith(".png"))
+
+        val blankName = ImageExportHelper.buildSuggestedFilename(ViewerDisplayMode.SIM_3D, "   ")
+        assertTrue(blankName.startsWith("Estenopo_Estenopo_3D_"))
+        assertTrue(blankName.endsWith(".png"))
+
+        val photoName = ImageExportHelper.buildSuggestedFilename(ViewerDisplayMode.PHOTO_OVERLAY, "Mi Cam")
+        assertTrue(photoName.contains("_Foto_"))
+
+        val trailsName = ImageExportHelper.buildSuggestedFilename(ViewerDisplayMode.TECHNICAL_TRAILS, "Mi Cam")
+        assertTrue(trailsName.contains("_Trazas_"))
+
+        val config = CameraConfig()
+        val metrics = PinholeOpticsEngine.computeMetrics(config)
+        val location = GeoLocation(40.4168, -3.7038, "Madrid")
+        val window = SolarAstronomyEngine.buildWindowForType(AstronomicalWindowType.SOLSTICE_TO_SOLSTICE, 2026, true)
+        val ephem = SolarAstronomyEngine.computeEphemerisSummary(location.latitude)
+        val coverage = SolarCoverageStats(100, false, false, 15.0, "OK")
+
+        val baseData = PdfBlueprintData(
+            config = config,
+            metrics = metrics,
+            location = location,
+            window = window,
+            ephemeris = ephem,
+            curves = emptyList(),
+            coverage = coverage
+        )
+
+        // None selected -> 2 pages (specs + 1:1 cutting template)
+        val nonePlan = PdfReportGenerator.buildPdfPagePlan(
+            baseData.copy(
+                includePaper = false,
+                include3D = false,
+                includePhoto = false,
+                includeTrails = false
+            )
+        )
+        assertEquals(2, nonePlan.totalPages)
+        assertTrue(nonePlan.visualizationPages.isEmpty())
+
+        // Photo requested without metadata -> safely omitted
+        val missingPhotoPlan = PdfReportGenerator.buildPdfPagePlan(
+            baseData.copy(
+                includePaper = true,
+                include3D = false,
+                includePhoto = true,
+                includeTrails = false
+            )
+        )
+        assertEquals(3, missingPhotoPlan.totalPages)
+        assertEquals(listOf(listOf(ViewerDisplayMode.PAPER_REAL)), missingPhotoPlan.visualizationPages)
+
+        // All 4 selected with photo metadata -> 4 pages (2 gallery pages of 2 cards each + page 1 + template)
+        val withPhoto = PhotoOverlayState(
+            metadata = PhotoExifMetadata(uriString = "content://photo/1", cameraMakeModel = "Pixel")
+        )
+        val fullPlan = PdfReportGenerator.buildPdfPagePlan(
+            baseData.copy(
+                includePaper = true,
+                include3D = true,
+                includePhoto = true,
+                includeTrails = true,
+                photoOverlay = withPhoto
+            )
+        )
+        assertEquals(4, fullPlan.totalPages)
+        assertEquals(
+            listOf(
+                listOf(ViewerDisplayMode.PAPER_REAL, ViewerDisplayMode.SIM_3D),
+                listOf(ViewerDisplayMode.PHOTO_OVERLAY, ViewerDisplayMode.TECHNICAL_TRAILS)
+            ),
+            fullPlan.visualizationPages
+        )
+    }
+
+    @Test
+    fun downloadAndPdfVisualizationStringsExistInAllLanguages() {
+        val languages = listOf(
+            AppLanguage.ES,
+            AppLanguage.EN,
+            AppLanguage.FR,
+            AppLanguage.DE,
+            AppLanguage.PT
+        )
+        languages.forEach { lang ->
+            val app = stringsFor(lang)
+            assertTrue(app.cdDownloadImage.isNotBlank())
+            assertTrue(app.pdfVisualizationsTitle.isNotBlank())
+            assertTrue(app.pdfOptPaperLabel.isNotBlank())
+            assertTrue(app.pdfOpt3dLabel.isNotBlank())
+            assertTrue(app.pdfOptPhotoLabel.isNotBlank())
+            assertTrue(app.pdfOptTrailsLabel.isNotBlank())
+            assertTrue(app.pdfOptPhotoMissing.isNotBlank())
+            assertTrue(app.pdfOptNegSuffix.isNotBlank())
+            assertTrue(app.pdfOptPosSuffix.isNotBlank())
+
+            val pdf = pdfStringsFor(lang)
+            assertTrue(pdf.pageVisTitle.isNotBlank())
+            assertTrue(pdf.pageVisSubtitle.isNotBlank())
+            assertTrue(pdf.visPaperTitle.isNotBlank())
+            assertTrue(pdf.vis3dTitle.isNotBlank())
+            assertTrue(pdf.visPhotoTitle.isNotBlank())
+            assertTrue(pdf.visTrailsTitle.isNotBlank())
+            assertTrue(pdf.visPaperCaption("Ilford", true, 180).isNotBlank())
+            assertTrue(pdf.vis3dCaption(180, 20, 120, 80).isNotBlank())
+            assertTrue(pdf.visPhotoCaption("Pixel", 24, 180, 15).isNotBlank())
+            assertTrue(pdf.visTrailsCaption(98, 180, 20).isNotBlank())
+            assertTrue(pdf.pageNumberLabel(1, 3).contains("1"))
+
+            assertTrue(ViewModelMessages.imageSavedToGallery(lang).isNotBlank())
+            assertTrue(ViewModelMessages.imageSaveError(lang).isNotBlank())
+            assertTrue(ViewModelMessages.photoRequiredForDownload(lang).isNotBlank())
+        }
     }
 }

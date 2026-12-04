@@ -216,6 +216,30 @@ object ViewModelMessages {
         else -> "No se pudo generar el PDF"
     }
 
+    fun imageSavedToGallery(lang: AppLanguage): String = when (AppLanguage.resolve(lang)) {
+        AppLanguage.EN -> "Image saved to gallery (Pictures/EstenopoSolar)"
+        AppLanguage.FR -> "Image enregistrée dans la galerie (Pictures/EstenopoSolar)"
+        AppLanguage.DE -> "Bild in der Galerie gespeichert (Pictures/EstenopoSolar)"
+        AppLanguage.PT -> "Imagem guardada na galeria (Pictures/EstenopoSolar)"
+        else -> "Imagen guardada en la galería (Pictures/EstenopoSolar)"
+    }
+
+    fun imageSaveError(lang: AppLanguage): String = when (AppLanguage.resolve(lang)) {
+        AppLanguage.EN -> "Could not save image"
+        AppLanguage.FR -> "Impossible d'enregistrer l'image"
+        AppLanguage.DE -> "Bild konnte nicht gespeichert werden"
+        AppLanguage.PT -> "Não foi possível guardar a imagem"
+        else -> "No se pudo guardar la imagen"
+    }
+
+    fun photoRequiredForDownload(lang: AppLanguage): String = when (AppLanguage.resolve(lang)) {
+        AppLanguage.EN -> "Select or take a photo first to download the overlay"
+        AppLanguage.FR -> "Sélectionnez ou prenez une photo avant de télécharger"
+        AppLanguage.DE -> "Wählen oder nehmen Sie zuerst ein Foto auf"
+        AppLanguage.PT -> "Selecione ou tire uma foto primeiro"
+        else -> "Elige o haz una foto primero para descargar"
+    }
+
     fun photoLoadedTag(lang: AppLanguage): String = when (AppLanguage.resolve(lang)) {
         AppLanguage.EN -> "Photo loaded"
         AppLanguage.FR -> "Photo chargée"

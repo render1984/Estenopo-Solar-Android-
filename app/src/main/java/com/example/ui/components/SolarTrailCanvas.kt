@@ -27,8 +27,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.FilterChip
@@ -40,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +101,7 @@ import com.example.ui.theme.SolarAmber
 import com.example.ui.theme.TrailEquinoxCopper
 import com.example.ui.theme.TrailSummerGold
 import com.example.ui.theme.TrailWinterCyan
+import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.pow
@@ -151,6 +157,8 @@ fun SolarVisualizationCard(
     autoRotate3D: Boolean,
     onSelectViewMode3D: (Camera3DViewMode) -> Unit,
     onToggleAutoRotate3D: () -> Unit,
+    onDownloadImage: () -> Unit = {},
+    captureController3D: SolarDome3DCaptureController? = null,
     modifier: Modifier = Modifier,
     isCompactHeight: Boolean = false
 ) {
@@ -298,6 +306,7 @@ fun SolarVisualizationCard(
                     autoRotate = autoRotate3D,
                     onToggleAutoRotate = onToggleAutoRotate3D,
                     onSelectViewMode = onSelectViewMode3D,
+                    captureController = captureController3D,
                     modifier = Modifier.fillMaxSize()
                 )
                 ViewerDisplayMode.PHOTO_OVERLAY -> PhotoOverlayCanvas(
@@ -373,28 +382,57 @@ fun SolarVisualizationCard(
                 }
             }
 
-            // Expand / Zoom trigger button (48dp touch target)
-            Surface(
-                color = Color(0xCC0A0D14),
-                shape = CircleShape,
+            // Top-right action buttons: PNG Download + Expand / Zoom (48dp touch targets)
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(48.dp)
-                    .border(1.dp, Color(0xFF33415C), CircleShape)
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onExpandClick,
+                if (!(mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata == null)) {
+                    Surface(
+                        color = Color(0xCC0A0D14),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .border(1.dp, Color(0xFF33415C), CircleShape)
+                    ) {
+                        IconButton(
+                            onClick = onDownloadImage,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("btn_download_visualization")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = strings.cdDownloadImage,
+                                tint = SolarAmber,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    color = Color(0xCC0A0D14),
+                    shape = CircleShape,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("btn_expand_visualization")
+                        .size(48.dp)
+                        .border(1.dp, Color(0xFF33415C), CircleShape)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Fullscreen,
-                        contentDescription = strings.cdExpandViewer,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    IconButton(
+                        onClick = onExpandClick,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("btn_expand_visualization")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = strings.cdExpandViewer,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
@@ -515,10 +553,18 @@ fun ExpandedVisualizationDialog(
     onPickPhotoClick: () -> Unit,
     onDragPhotoOrientation: (Double, Double) -> Unit = { _, _ -> },
     onHorizonStrokeFinished: (List<Pair<Float, Float>>) -> Unit = {},
+    onDownloadImage: (
+        mode: ViewerDisplayMode,
+        isNegativePaper: Boolean,
+        viewMode3D: Camera3DViewMode,
+        captureController3D: SolarDome3DCaptureController?,
+        onFeedback: (String) -> Unit
+    ) -> Unit = { _, _, _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     val activeLang = LocalAppLanguage.current
     val strings = LocalAppStrings.current
+    val dialogCaptureController3D = rememberSolarDome3DCaptureController()
     var mode by remember { mutableStateOf(initialMode) }
     var isNegative by remember { mutableStateOf(initialNegative) }
     var viewMode3D by remember { mutableStateOf(initialViewMode3D) }
@@ -526,6 +572,14 @@ fun ExpandedVisualizationDialog(
     var fullscreenPhotoMode by remember { mutableStateOf(initialPhotoTouchMode) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(feedbackMessage) {
+        if (feedbackMessage != null) {
+            delay(2600L)
+            feedbackMessage = null
+        }
+    }
 
     val paperAspect = (metrics.optimalPaperWidthMm / metrics.optimalPaperHeightMm)
         .toFloat()
@@ -588,6 +642,7 @@ fun ExpandedVisualizationDialog(
                         onSelectViewMode = { viewMode3D = it },
                         overlayTopPadding = if (isLandscapeCompact) 54.dp else 88.dp,
                         overlayBottomPadding = if (isLandscapeCompact) 28.dp else 36.dp,
+                        captureController = dialogCaptureController3D,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -754,6 +809,27 @@ fun ExpandedVisualizationDialog(
                                 style = MonoMetricSmall,
                                 color = SolarAmber
                             )
+                            if (!(mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata == null)) {
+                                IconButton(
+                                    onClick = {
+                                        onDownloadImage(
+                                            mode,
+                                            isNegative,
+                                            viewMode3D,
+                                            dialogCaptureController3D
+                                        ) { msg -> feedbackMessage = msg }
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("btn_download_expanded_viewer")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Download,
+                                        contentDescription = strings.cdDownloadImage,
+                                        tint = SolarAmber
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = onDismiss,
                                 modifier = Modifier
@@ -802,6 +878,27 @@ fun ExpandedVisualizationDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                if (!(mode == ViewerDisplayMode.PHOTO_OVERLAY && photoOverlay.metadata == null)) {
+                                    IconButton(
+                                        onClick = {
+                                            onDownloadImage(
+                                                mode,
+                                                isNegative,
+                                                viewMode3D,
+                                                dialogCaptureController3D
+                                            ) { msg -> feedbackMessage = msg }
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("btn_download_expanded_viewer")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Download,
+                                            contentDescription = strings.cdDownloadImage,
+                                            tint = SolarAmber
+                                        )
+                                    }
                                 }
                                 IconButton(
                                     onClick = onDismiss,
@@ -995,6 +1092,32 @@ fun ExpandedVisualizationDialog(
                                     Text(strings.resetBtn, style = MonoMetricSmall, color = CelestialCyan)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // 4. Floating download status toast pill inside dialog
+                AnimatedVisibility(
+                    visible = feedbackMessage != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .safeDrawingPadding()
+                        .padding(bottom = 72.dp, start = 20.dp, end = 20.dp)
+                ) {
+                    feedbackMessage?.let { msg ->
+                        Surface(
+                            color = Color(0xEE0F172A),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.border(1.dp, SolarAmber.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFF8FAFC),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
                         }
                     }
                 }

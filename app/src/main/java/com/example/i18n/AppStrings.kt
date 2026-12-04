@@ -35,6 +35,14 @@ interface AppStrings {
     val pdfShareBtn: String
     val pdfShareSubjectPrefix: String
     val pdfShareChooserTitle: String
+    val pdfVisualizationsTitle: String
+    val pdfOptPaperLabel: String
+    val pdfOpt3dLabel: String
+    val pdfOptPhotoLabel: String
+    val pdfOptTrailsLabel: String
+    val pdfOptPhotoMissing: String
+    val pdfOptNegSuffix: String
+    val pdfOptPosSuffix: String
 
     // Viewer display modes & 3D
     val modePaper: String
@@ -58,6 +66,7 @@ interface AppStrings {
     val stripPaperPrefix: String
     val cdExpandViewer: String
     val cdCloseExpandedViewer: String
+    val cdDownloadImage: String
     val cloudsLabel: String
     val clearSkyLabel: String
     val legendSummer: String

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,6 +85,7 @@ import com.example.i18n.AppStrings
 import com.example.i18n.DomainLocalizer
 import com.example.i18n.LocalAppLanguage
 import com.example.i18n.LocalAppStrings
+import com.example.i18n.ViewModelMessages
 import com.example.i18n.stringsFor
 import com.example.ui.screens.CameraSetupScreen
 import com.example.ui.screens.ExposureDatabaseScreen
@@ -307,6 +309,17 @@ fun EstenopoApp(viewModel: EstenopoViewModel) {
                                 viewModel.registerFieldDeployment(spot, days, remind, notes, spotPhotoUri)
                             },
                             onOpenPdfExport = { showPdfSheet = true },
+                            onToggleNegativePaper = { viewModel.toggleNegativePaper() },
+                            onSelectViewMode3D = { viewModel.setViewMode3D(it) },
+                            onRenderVisualizationBitmap = { mode, neg, vm3d, glBmp ->
+                                viewModel.renderVisualizationBitmap(mode, neg, vm3d, glBmp)
+                            },
+                            onSaveBitmapToGallery = { bmp, mode ->
+                                viewModel.saveBitmapToGallery(bmp, mode)
+                            },
+                            onSaveBitmapToUri = { uri, bmp, cb ->
+                                viewModel.saveBitmapToUri(uri, bmp, cb)
+                            },
                             modifier = Modifier.weight(1f)
                         )
                         AppTab.CAMERA -> CameraSetupScreen(
@@ -402,6 +415,8 @@ fun EstenopoApp(viewModel: EstenopoViewModel) {
             val localizedPaperShort = DomainLocalizer.paperShortName(state.cameraConfig.paperType, activeLang)
             val startStr = DomainLocalizer.formatDayOfYear(state.window.startDayOfYear, activeLang)
             val endStr = DomainLocalizer.formatDayOfYear(state.window.endDayOfYear, activeLang)
+            val pdfOpts = state.pdfExportOptions
+            val hasLoadedPhoto = state.photoOverlay.metadata != null
 
             ModalBottomSheet(
                 onDismissRequest = { showPdfSheet = false },
@@ -410,6 +425,7 @@ fun EstenopoApp(viewModel: EstenopoViewModel) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -452,6 +468,64 @@ fun EstenopoApp(viewModel: EstenopoViewModel) {
                         }
                     }
 
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = strings.pdfVisualizationsTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
+                            )
+                            val paperTone = if (state.paperNegativeView) strings.pdfOptNegSuffix else strings.pdfOptPosSuffix
+                            PdfVisCheckRow(
+                                label = "${strings.pdfOptPaperLabel} ($paperTone)",
+                                checked = pdfOpts.includePaper,
+                                enabled = true,
+                                testTag = "pdf_opt_paper",
+                                onToggle = {
+                                    viewModel.updatePdfExportOptions { it.copy(includePaper = !it.includePaper) }
+                                }
+                            )
+                            PdfVisCheckRow(
+                                label = strings.pdfOpt3dLabel,
+                                checked = pdfOpts.include3D,
+                                enabled = true,
+                                testTag = "pdf_opt_3d",
+                                onToggle = {
+                                    viewModel.updatePdfExportOptions { it.copy(include3D = !it.include3D) }
+                                }
+                            )
+                            PdfVisCheckRow(
+                                label = strings.pdfOptPhotoLabel,
+                                subtitle = if (!hasLoadedPhoto) strings.pdfOptPhotoMissing else null,
+                                checked = pdfOpts.includePhoto && hasLoadedPhoto,
+                                enabled = hasLoadedPhoto,
+                                testTag = "pdf_opt_photo",
+                                onToggle = {
+                                    if (hasLoadedPhoto) {
+                                        viewModel.updatePdfExportOptions { it.copy(includePhoto = !it.includePhoto) }
+                                    }
+                                }
+                            )
+                            PdfVisCheckRow(
+                                label = strings.pdfOptTrailsLabel,
+                                checked = pdfOpts.includeTrails,
+                                enabled = true,
+                                testTag = "pdf_opt_trails",
+                                onToggle = {
+                                    viewModel.updatePdfExportOptions { it.copy(includeTrails = !it.includeTrails) }
+                                }
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = {
                             val safeName = state.cameraConfig.name
@@ -488,7 +562,7 @@ fun EstenopoApp(viewModel: EstenopoViewModel) {
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, strings.pdfShareChooserTitle))
                                 } else {
-                                    viewModel.postSnackbar("PDF Error")
+                                    viewModel.postSnackbar(ViewModelMessages.pdfGenerateError(activeLang))
                                 }
                             }
                         },
@@ -502,6 +576,48 @@ fun EstenopoApp(viewModel: EstenopoViewModel) {
 
                     Spacer(modifier = Modifier.height(10.dp))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfVisCheckRow(
+    label: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    enabled: Boolean,
+    testTag: String,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onToggle)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = if (enabled) { { onToggle() } } else null
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                )
             }
         }
     }

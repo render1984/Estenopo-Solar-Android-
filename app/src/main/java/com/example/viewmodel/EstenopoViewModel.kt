@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -41,6 +42,7 @@ import com.example.i18n.OpticsLocalizer
 import com.example.i18n.ViewModelMessages
 import com.example.i18n.stringsFor
 import com.example.service.HistoricalWeatherService
+import com.example.service.ImageExportHelper
 import com.example.service.LocationHelper
 import com.example.service.PdfBlueprintData
 import com.example.service.PdfReportGenerator
@@ -48,6 +50,9 @@ import com.example.service.PhotoExifHelper
 import com.example.service.PickupReminderScheduler
 import com.example.service.PlaceSearchResult
 import com.example.service.PlaceSearchService
+import com.example.service.VisualizationBitmapRenderer
+import com.example.ui.components.Camera3DViewMode
+import com.example.ui.components.ViewerDisplayMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -77,6 +82,13 @@ private data class DomeArcsCacheKey(
     val window: AstronomicalWindow,
     val atmosphere: AtmosphereSettings,
     val horizonProfile: HorizonObstructionProfile
+)
+
+data class PdfExportOptions(
+    val includePaper: Boolean = false,
+    val include3D: Boolean = false,
+    val includePhoto: Boolean = false,
+    val includeTrails: Boolean = true
 )
 
 data class EstenopoUiState(
@@ -113,6 +125,9 @@ data class EstenopoUiState(
     val isSearchingPlaces: Boolean = false,
     val placeSearchNoResults: Boolean = false,
     val selectedMapDeploymentId: Int? = null,
+    val paperNegativeView: Boolean = false,
+    val viewMode3D: Camera3DViewMode = Camera3DViewMode.ORBIT,
+    val pdfExportOptions: PdfExportOptions = PdfExportOptions(),
     val snackbarMessage: String? = null
 )
 
@@ -218,6 +233,18 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
 
     fun selectTab(tab: AppTab) {
         _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun toggleNegativePaper() {
+        _uiState.update { it.copy(paperNegativeView = !it.paperNegativeView) }
+    }
+
+    fun setViewMode3D(mode: Camera3DViewMode) {
+        _uiState.update { it.copy(viewMode3D = mode) }
+    }
+
+    fun updatePdfExportOptions(transform: (PdfExportOptions) -> PdfExportOptions) {
+        _uiState.update { it.copy(pdfExportOptions = transform(it.pdfExportOptions)) }
     }
 
     fun toggleTheme() {
@@ -989,10 +1016,10 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun exportPdfToUri(uri: Uri) {
+    fun exportPdfToUri(uri: Uri, captured3DBitmap: Bitmap? = null) {
         val lang = activeLang()
         viewModelScope.launch {
-            val data = buildPdfData()
+            val data = buildPdfData(captured3DBitmap)
             val ok = withContext(Dispatchers.IO) {
                 PdfReportGenerator.writePdfToUri(getApplication(), uri, data)
             }
@@ -1000,15 +1027,101 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    suspend fun generateShareablePdf(): File? {
-        val data = buildPdfData()
+    suspend fun generateShareablePdf(captured3DBitmap: Bitmap? = null): File? {
+        val data = buildPdfData(captured3DBitmap)
         return withContext(Dispatchers.IO) {
             PdfReportGenerator.generateShareablePdfFile(getApplication(), data)
         }
     }
 
-    private fun buildPdfData(): PdfBlueprintData {
+    suspend fun renderVisualizationBitmap(
+        mode: ViewerDisplayMode,
+        isNegativePaper: Boolean,
+        viewMode3D: Camera3DViewMode,
+        captured3DBitmap: Bitmap? = null
+    ): Bitmap? {
         val s = _uiState.value
+        val lang = activeLang()
+        if (mode == ViewerDisplayMode.PHOTO_OVERLAY && s.photoOverlay.metadata == null) {
+            postSnackbar(ViewModelMessages.photoRequiredForDownload(lang))
+            return null
+        }
+        return withContext(Dispatchers.Default) {
+            when (mode) {
+                ViewerDisplayMode.PAPER_REAL -> VisualizationBitmapRenderer.renderPaperBitmap(
+                    config = s.cameraConfig,
+                    metrics = s.metrics,
+                    window = s.window,
+                    curves = s.curves,
+                    horizonCurve = s.horizonCurve,
+                    horizonProfile = s.horizonProfile,
+                    isNegativeView = isNegativePaper
+                )
+                ViewerDisplayMode.SIM_3D -> {
+                    if (captured3DBitmap != null && !captured3DBitmap.isRecycled) {
+                        captured3DBitmap
+                    } else {
+                        VisualizationBitmapRenderer.renderDome3DBitmap(
+                            config = s.cameraConfig,
+                            metrics = s.metrics,
+                            domeArcs = s.domeArcs3D,
+                            horizonProfile = s.horizonProfile,
+                            sunRaySample = if (s.sunRayEnabled) s.sunRaySample else null,
+                            viewMode = viewMode3D,
+                            compassDirections = stringsFor(lang).compassDirections
+                        )
+                    }
+                }
+                ViewerDisplayMode.PHOTO_OVERLAY -> VisualizationBitmapRenderer.renderPhotoOverlayBitmap(
+                    context = getApplication(),
+                    photoOverlay = s.photoOverlay,
+                    photoCurves = s.photoCurves,
+                    photoHorizonCurve = s.photoHorizonCurve,
+                    photoPinholeOutline = s.photoPinholeOutline
+                )
+                ViewerDisplayMode.TECHNICAL_TRAILS -> VisualizationBitmapRenderer.renderTechnicalTrailsBitmap(
+                    metrics = s.metrics,
+                    curves = s.curves,
+                    horizonCurve = s.horizonCurve
+                )
+            }
+        }
+    }
+
+    suspend fun saveBitmapToGallery(bitmap: Bitmap, mode: ViewerDisplayMode): String {
+        val lang = activeLang()
+        val filename = ImageExportHelper.buildSuggestedFilename(mode, _uiState.value.cameraConfig.name)
+        val ok = withContext(Dispatchers.IO) {
+            try {
+                ImageExportHelper.saveBitmapToGallery(getApplication(), bitmap, filename)
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+        val msg = if (ok) ViewModelMessages.imageSavedToGallery(lang) else ViewModelMessages.imageSaveError(lang)
+        postSnackbar(msg)
+        return msg
+    }
+
+    fun saveBitmapToUri(uri: Uri, bitmap: Bitmap, onComplete: ((String) -> Unit)? = null) {
+        val lang = activeLang()
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    ImageExportHelper.writeBitmapToUri(getApplication(), uri, bitmap)
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+            val msg = if (ok) ViewModelMessages.imageSavedToGallery(lang) else ViewModelMessages.imageSaveError(lang)
+            postSnackbar(msg)
+            onComplete?.invoke(msg)
+        }
+    }
+
+    private fun buildPdfData(captured3DBitmap: Bitmap? = null): PdfBlueprintData {
+        val s = _uiState.value
+        val opts = s.pdfExportOptions
         return PdfBlueprintData(
             config = s.cameraConfig,
             metrics = s.metrics,
@@ -1018,7 +1131,20 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
             curves = s.curves,
             coverage = s.coverage,
             horizonProfile = s.horizonProfile,
-            language = activeLang()
+            language = activeLang(),
+            includePaper = opts.includePaper,
+            paperNegativeView = s.paperNegativeView,
+            include3D = opts.include3D,
+            includePhoto = opts.includePhoto && s.photoOverlay.metadata != null,
+            includeTrails = opts.includeTrails,
+            photoOverlay = s.photoOverlay,
+            photoCurves = s.photoCurves,
+            photoHorizonCurve = s.photoHorizonCurve,
+            photoPinholeOutline = s.photoPinholeOutline,
+            domeArcs3D = s.domeArcs3D,
+            viewMode3D = s.viewMode3D,
+            sunRaySample = if (s.sunRayEnabled) s.sunRaySample else null,
+            captured3DBitmap = captured3DBitmap
         )
     }
 

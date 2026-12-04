@@ -54,7 +54,18 @@ data class PdfStrings(
     val tabLabel: String,
     val baseHeightLabel: (baseMm: Int, heightMm: Int) -> String,
     val restCameraHere: String,
-    val ruler2Label: String
+    val ruler2Label: String,
+    val pageVisTitle: String,
+    val pageVisSubtitle: String,
+    val visPaperTitle: String,
+    val vis3dTitle: String,
+    val visPhotoTitle: String,
+    val visTrailsTitle: String,
+    val visPaperCaption: (paperName: String, isNegative: Boolean, durationDays: Int) -> String,
+    val vis3dCaption: (azDeg: Int, tiltDeg: Int, fovH: Int, fovV: Int) -> String,
+    val visPhotoCaption: (camModel: String?, focal35Mm: Int, azDeg: Int, tiltDeg: Int) -> String,
+    val visTrailsCaption: (pctInside: Int, azDeg: Int, tiltDeg: Int) -> String,
+    val pageNumberLabel: (page: Int, total: Int) -> String
 )
 
 fun pdfStringsFor(language: AppLanguage): PdfStrings = when (AppLanguage.resolve(language)) {
@@ -128,7 +139,26 @@ private val PdfStringsEs = PdfStrings(
     tabLabel = "PESTAÑA",
     baseHeightLabel = { b, h -> "Base: $b mm · Alzada: $h mm" },
     restCameraHere = "APOYAR CÁMARA AQUÍ",
-    ruler2Label = "Control de escala 1:1 (100 mm = 10 cm)"
+    ruler2Label = "Control de escala 1:1 (100 mm = 10 cm)",
+    pageVisTitle = "VISUALIZACIONES DE LA SIMULACIÓN",
+    pageVisSubtitle = "Vistas exportadas de papel, bóveda 3D, foto real y trazas técnicas",
+    visPaperTitle = "SIMULACIÓN EN PAPEL FOTOGRÁFICO",
+    vis3dTitle = "BÓVEDA CELESTE Y ENCUADRE 3D",
+    visPhotoTitle = "SUPERPOSICIÓN EN FOTO REAL",
+    visTrailsTitle = "DIAGRAMA TÉCNICO DE TRAZAS SOLARES",
+    visPaperCaption = { paper, isNeg, days ->
+        "$paper · ${if (isNeg) "Negativo directo" else "Positivo invertido"} · Exposición estimada de $days días"
+    },
+    vis3dCaption = { az, tilt, fh, fv ->
+        "Bóveda 3D orientada a Acimut $az° e Inclinación ${if (tilt >= 0) "+$tilt" else "$tilt"}° · FOV $fh° × $fv°"
+    },
+    visPhotoCaption = { model, f35, az, tilt ->
+        "${model ?: "Foto de referencia"} · ${f35} mm eq. · Acimut $az°, Inclinación ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    visTrailsCaption = { pct, az, tilt ->
+        "Trazas analíticas · Encuadre en papel: $pct% · Acimut $az°, Inclinación ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    pageNumberLabel = { page, total -> "Pág. $page / $total" }
 )
 
 private val PdfStringsEn = PdfStrings(
@@ -193,7 +223,26 @@ private val PdfStringsEn = PdfStrings(
     tabLabel = "TAB",
     baseHeightLabel = { b, h -> "Base: $b mm · Rise: $h mm" },
     restCameraHere = "REST CAMERA HERE",
-    ruler2Label = "1:1 scale check (100 mm = 10 cm)"
+    ruler2Label = "1:1 scale check (100 mm = 10 cm)",
+    pageVisTitle = "SIMULATION VISUALIZATIONS",
+    pageVisSubtitle = "Exported views of paper, 3D dome, real photo, and technical trails",
+    visPaperTitle = "PHOTOGRAPHIC PAPER SIMULATION",
+    vis3dTitle = "3D CELESTIAL DOME & FRAMING",
+    visPhotoTitle = "REAL PHOTO OVERLAY",
+    visTrailsTitle = "TECHNICAL SOLAR TRAILS DIAGRAM",
+    visPaperCaption = { paper, isNeg, days ->
+        "$paper · ${if (isNeg) "Direct negative" else "Inverted positive"} · $days-day exposure simulation"
+    },
+    vis3dCaption = { az, tilt, fh, fv ->
+        "3D dome aimed at Azimuth $az°, Tilt ${if (tilt >= 0) "+$tilt" else "$tilt"}° · FOV $fh° × $fv°"
+    },
+    visPhotoCaption = { model, f35, az, tilt ->
+        "${model ?: "Reference photo"} · ${f35} mm eq. · Azimuth $az°, Tilt ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    visTrailsCaption = { pct, az, tilt ->
+        "Analytical trails · Inside paper frame: $pct% · Azimuth $az°, Tilt ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    pageNumberLabel = { page, total -> "Page $page / $total" }
 )
 
 private val PdfStringsFr = PdfStrings(
@@ -258,7 +307,26 @@ private val PdfStringsFr = PdfStrings(
     tabLabel = "LANGUETTE",
     baseHeightLabel = { b, h -> "Base : $b mm · Hauteur : $h mm" },
     restCameraHere = "POSER LA BOÎTE ICI",
-    ruler2Label = "Contrôle d'échelle 1:1 (100 mm = 10 cm)"
+    ruler2Label = "Contrôle d'échelle 1:1 (100 mm = 10 cm)",
+    pageVisTitle = "VISUALISATIONS DE LA SIMULATION",
+    pageVisSubtitle = "Vues exportées papier, voûte 3D, photo réelle et tracés techniques",
+    visPaperTitle = "SIMULATION SUR PAPIER PHOTOGRAPHIQUE",
+    vis3dTitle = "VOÛTE CÉLESTE ET CADRAGE 3D",
+    visPhotoTitle = "SUPERPOSITION SUR PHOTO RÉELLE",
+    visTrailsTitle = "DIAGRAMME TECHNIQUE DES TRACES SOLAIRES",
+    visPaperCaption = { paper, isNeg, days ->
+        "$paper · ${if (isNeg) "Négatif direct" else "Positif inversé"} · Exposition simulée de $days jours"
+    },
+    vis3dCaption = { az, tilt, fh, fv ->
+        "Voûte 3D orientée Azimut $az°, Inclinaison ${if (tilt >= 0) "+$tilt" else "$tilt"}° · FOV $fh° × $fv°"
+    },
+    visPhotoCaption = { model, f35, az, tilt ->
+        "${model ?: "Photo de référence"} · ${f35} mm éq. · Azimut $az°, Inclinaison ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    visTrailsCaption = { pct, az, tilt ->
+        "Traces analytiques · Dans le cadre : $pct% · Azimut $az°, Inclinaison ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    pageNumberLabel = { page, total -> "Page $page / $total" }
 )
 
 private val PdfStringsDe = PdfStrings(
@@ -323,7 +391,26 @@ private val PdfStringsDe = PdfStrings(
     tabLabel = "LASCHE",
     baseHeightLabel = { b, h -> "Basis: $b mm · Höhe: $h mm" },
     restCameraHere = "KAMERA HIER AUFLEGEN",
-    ruler2Label = "Maßstabskontrolle 1:1 (100 mm = 10 cm)"
+    ruler2Label = "Maßstabskontrolle 1:1 (100 mm = 10 cm)",
+    pageVisTitle = "SIMULATIONS-VISUALISIERUNGEN",
+    pageVisSubtitle = "Exportierte Ansichten: Papier, 3D-Kuppel, Echtfoto & technische Bahnen",
+    visPaperTitle = "FOTOPAPIER-SIMULATION",
+    vis3dTitle = "3D-HIMMELSKUPPEL & BILDAUSSCHNITT",
+    visPhotoTitle = "ECHTFOTO-ÜBERLAGERUNG",
+    visTrailsTitle = "TECHNISCHES SONNENBAHNEN-DIAGRAMM",
+    visPaperCaption = { paper, isNeg, days ->
+        "$paper · ${if (isNeg) "Direktes Negativ" else "Invertiertes Positiv"} · $days Tage Belichtung"
+    },
+    vis3dCaption = { az, tilt, fh, fv ->
+        "3D-Kuppel auf Azimut $az°, Neigung ${if (tilt >= 0) "+$tilt" else "$tilt"}° · FOV $fh° × $fv°"
+    },
+    visPhotoCaption = { model, f35, az, tilt ->
+        "${model ?: "Referenzfoto"} · ${f35} mm KB · Azimut $az°, Neigung ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    visTrailsCaption = { pct, az, tilt ->
+        "Analytische Bahnen · Im Papierrahmen: $pct% · Azimut $az°, Neigung ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    pageNumberLabel = { page, total -> "Seite $page / $total" }
 )
 
 private val PdfStringsPt = PdfStrings(
@@ -388,5 +475,24 @@ private val PdfStringsPt = PdfStrings(
     tabLabel = "ABA",
     baseHeightLabel = { b, h -> "Base: $b mm · Altura: $h mm" },
     restCameraHere = "APOIAR CÂMARA AQUI",
-    ruler2Label = "Controlo de escala 1:1 (100 mm = 10 cm)"
+    ruler2Label = "Controlo de escala 1:1 (100 mm = 10 cm)",
+    pageVisTitle = "VISUALIZAÇÕES DA SIMULAÇÃO",
+    pageVisSubtitle = "Vistas exportadas de papel, abóbada 3D, foto real e rastos técnicos",
+    visPaperTitle = "SIMULAÇÃO EM PAPEL FOTOGRÁFICO",
+    vis3dTitle = "ABÓBADA CELESTE E ENQUADRAMENTO 3D",
+    visPhotoTitle = "SOBREPOSIÇÃO EM FOTO REAL",
+    visTrailsTitle = "DIAGRAMA TÉCNICO DE RASTOS SOLARES",
+    visPaperCaption = { paper, isNeg, days ->
+        "$paper · ${if (isNeg) "Negativo direto" else "Positivo invertido"} · Exposição de $days dias"
+    },
+    vis3dCaption = { az, tilt, fh, fv ->
+        "Abóbada 3D em Azimute $az°, Inclinação ${if (tilt >= 0) "+$tilt" else "$tilt"}° · FOV $fh° × $fv°"
+    },
+    visPhotoCaption = { model, f35, az, tilt ->
+        "${model ?: "Foto de referência"} · ${f35} mm eq. · Azimute $az°, Inclinação ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    visTrailsCaption = { pct, az, tilt ->
+        "Rastos analíticos · No enquadramento: $pct% · Azimute $az°, Inclinação ${if (tilt >= 0) "+$tilt" else "$tilt"}°"
+    },
+    pageNumberLabel = { page, total -> "Pág. $page / $total" }
 )
