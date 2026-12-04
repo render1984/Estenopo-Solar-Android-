@@ -11,7 +11,7 @@ import com.example.domain.SolarAstronomyEngine
 
 @Database(
     entities = [ExposurePresetEntity::class, SavedCameraEntity::class, DeployedCameraEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class EstenopoDatabase : RoomDatabase() {
@@ -55,6 +55,28 @@ abstract class EstenopoDatabase : RoomDatabase() {
 
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                ensureSpotPhotoColumn(db)
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureSpotPhotoColumn(db)
+            }
+        }
+
+        private fun ensureSpotPhotoColumn(db: SupportSQLiteDatabase) {
+            var hasColumn = false
+            db.query("PRAGMA table_info(`deployed_cameras`)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0 && cursor.getString(nameIndex) == "spotPhotoUri") {
+                        hasColumn = true
+                        break
+                    }
+                }
+            }
+            if (!hasColumn) {
                 db.execSQL(
                     "ALTER TABLE `deployed_cameras` ADD COLUMN `spotPhotoUri` TEXT NOT NULL DEFAULT ''"
                 )
@@ -68,7 +90,9 @@ abstract class EstenopoDatabase : RoomDatabase() {
                     EstenopoDatabase::class.java,
                     "estenopo_solar_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }

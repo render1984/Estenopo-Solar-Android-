@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.opengl.EGL14
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
@@ -75,7 +76,9 @@ import kotlinx.coroutines.delay
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLDisplay
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
 import kotlin.math.cos
@@ -199,14 +202,15 @@ fun SolarDome3DCanvas(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> glViewRef?.onResume()
-                Lifecycle.Event.ON_PAUSE -> glViewRef?.onPause()
+                Lifecycle.Event.ON_RESUME -> runCatching { glViewRef?.onResume() }
+                Lifecycle.Event.ON_PAUSE -> runCatching { glViewRef?.onPause() }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { glViewRef?.onPause() }
         }
     }
 
@@ -488,7 +492,7 @@ private class InteractiveDomeGLSurfaceView(
 
     init {
         setEGLContextClientVersion(2)
-        setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+        setEGLConfigChooser(ResilientEglConfigChooser())
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
 
@@ -548,6 +552,75 @@ private class InteractiveDomeGLSurfaceView(
             }
         }
         return true
+    }
+}
+
+private class ResilientEglConfigChooser : GLSurfaceView.EGLConfigChooser {
+
+    override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
+        val es2Spec = intArrayOf(
+            EGL10.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+            EGL10.EGL_NONE
+        )
+        val countArr = IntArray(1)
+        var configs: Array<EGLConfig?> = emptyArray()
+
+        if (egl.eglChooseConfig(display, es2Spec, null, 0, countArr) && countArr[0] > 0) {
+            val matched = arrayOfNulls<EGLConfig>(countArr[0])
+            if (egl.eglChooseConfig(display, es2Spec, matched, matched.size, countArr) && countArr[0] > 0) {
+                configs = matched.copyOf(countArr[0])
+            }
+        }
+
+        if (configs.isEmpty()) {
+            countArr[0] = 0
+            if (egl.eglGetConfigs(display, null, 0, countArr) && countArr[0] > 0) {
+                val all = arrayOfNulls<EGLConfig>(countArr[0])
+                if (egl.eglGetConfigs(display, all, all.size, countArr) && countArr[0] > 0) {
+                    configs = all.copyOf(countArr[0])
+                }
+            }
+        }
+
+        var bestConfig: EGLConfig? = null
+        var bestScore = Int.MIN_VALUE
+
+        for (cfg in configs) {
+            if (cfg == null) continue
+            val r = findAttrib(egl, display, cfg, EGL10.EGL_RED_SIZE)
+            val g = findAttrib(egl, display, cfg, EGL10.EGL_GREEN_SIZE)
+            val b = findAttrib(egl, display, cfg, EGL10.EGL_BLUE_SIZE)
+            val a = findAttrib(egl, display, cfg, EGL10.EGL_ALPHA_SIZE)
+            val depth = findAttrib(egl, display, cfg, EGL10.EGL_DEPTH_SIZE)
+            val stencil = findAttrib(egl, display, cfg, EGL10.EGL_STENCIL_SIZE)
+            val renderable = findAttrib(egl, display, cfg, EGL10.EGL_RENDERABLE_TYPE)
+            val surface = findAttrib(egl, display, cfg, EGL10.EGL_SURFACE_TYPE)
+            val caveat = findAttrib(egl, display, cfg, EGL10.EGL_CONFIG_CAVEAT)
+
+            var score = 0
+            if ((renderable and EGL14.EGL_OPENGL_ES2_BIT) != 0) score += 100_000
+            if ((surface and EGL10.EGL_WINDOW_BIT) != 0) score += 50_000
+            if (caveat != EGL10.EGL_SLOW_CONFIG) score += 10_000
+            if (depth >= 16) score += 5_000 else if (depth >= 8) score += 1_000
+            if (r >= 8 && g >= 8 && b >= 8) score += 2_000 else if (r >= 5 && g >= 6 && b >= 5) score += 800
+            if (a >= 8) score += 500
+            if (stencil == 0) score += 100
+            if (depth == 16) score += 50
+            if (r == 8 && g == 8 && b == 8) score += 50
+
+            if (score > bestScore) {
+                bestScore = score
+                bestConfig = cfg
+            }
+        }
+
+        return bestConfig ?: throw IllegalArgumentException("No EGLConfig available for GLSurfaceView")
+    }
+
+    private fun findAttrib(egl: EGL10, display: EGLDisplay, config: EGLConfig, attribute: Int): Int {
+        val value = IntArray(1)
+        return if (egl.eglGetConfigAttrib(display, config, attribute, value)) value[0] else 0
     }
 }
 
@@ -672,6 +745,7 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
     private var texUvHandle = 0
     private var texMvpHandle = 0
     private var texSamplerHandle = 0
+    private var glReady = false
 
     // Independent GPU VBOs
     private val skyDomeVbo = GpuVboHandle()
@@ -715,96 +789,123 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        GLES20.glClearColor(0.025f, 0.036f, 0.068f, 1.0f)
-        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        GLES20.glEnable(GLES20.GL_BLEND)
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        glReady = false
+        runCatching {
+            GLES20.glClearColor(0.025f, 0.036f, 0.068f, 1.0f)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
 
-        // Reset VBO IDs cleanly on EGL context recreation
-        lastArcsRef = null
-        lastHorizonProfile = null
-        lastConfig = null
-        lastMetrics = null
-        lastSunRaySample = null
-        compassTexIds.fill(0)
-        compassQuadVboId = 0
+            // Reset ALL VBO and texture IDs cleanly on EGL context recreation
+            skyDomeVbo.vboId = 0
+            staticGridVbo.vboId = 0
+            arcsLineVbo.vboId = 0
+            arcsPointVbo.vboId = 0
+            horizonWallTriVbo.vboId = 0
+            horizonWallLineVbo.vboId = 0
+            cameraTriVbo.vboId = 0
+            cameraLineVbo.vboId = 0
+            cameraPointVbo.vboId = 0
+            sunAnimTriVbo.vboId = 0
+            sunAnimLineVbo.vboId = 0
+            sunAnimPointVbo.vboId = 0
 
-        initShaders()
-        buildStaticSkyAndGrid()
-        val dirs = pendingCompassDirs ?: activeCompassDirs
-        activeCompassDirs = dirs
-        pendingCompassDirs = null
-        initCompassTextures(dirs)
-        lastFrameNanos = System.nanoTime()
+            lastArcsRef = null
+            lastHorizonProfile = null
+            lastConfig = null
+            lastMetrics = null
+            lastSunRaySample = null
+            compassTexIds.fill(0)
+            compassQuadVboId = 0
 
-        pendingSnapshot?.let {
-            activeSnapshot = it
-            syncDirtyGpuBuffers(it)
-            pendingSnapshot = null
+            initShaders()
+            glReady = skyProgram != 0 && colorProgram != 0 && texProgram != 0
+            if (!glReady) return
+
+            buildStaticSkyAndGrid()
+            val dirs = pendingCompassDirs ?: activeCompassDirs
+            activeCompassDirs = dirs
+            pendingCompassDirs = null
+            initCompassTextures(dirs)
+            lastFrameNanos = System.nanoTime()
+
+            val snapToUpload = pendingSnapshot ?: activeSnapshot
+            if (snapToUpload != null) {
+                activeSnapshot = snapToUpload
+                syncDirtyGpuBuffers(snapToUpload)
+                pendingSnapshot = null
+            }
         }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        GLES20.glViewport(0, 0, width, height)
-        viewportAspect = if (height > 0) width.toFloat() / height.toFloat() else 1.5f
+        runCatching {
+            val safeW = width.coerceAtLeast(1)
+            val safeH = height.coerceAtLeast(1)
+            GLES20.glViewport(0, 0, safeW, safeH)
+            viewportAspect = (safeW.toFloat() / safeH.toFloat()).coerceIn(0.1f, 10f)
+        }
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        val snap = pendingSnapshot
-        if (snap != null) {
-            activeSnapshot = snap
-            syncDirtyGpuBuffers(snap)
-            pendingSnapshot = null
+        runCatching {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            if (!glReady) return
+
+            val snap = pendingSnapshot
+            if (snap != null) {
+                activeSnapshot = snap
+                syncDirtyGpuBuffers(snap)
+                pendingSnapshot = null
+            }
+
+            val newDirs = pendingCompassDirs
+            if (newDirs != null && newDirs != activeCompassDirs) {
+                activeCompassDirs = newDirs
+                pendingCompassDirs = null
+                initCompassTextures(newDirs)
+            } else {
+                pendingCompassDirs = null
+            }
+
+            if (autoRotate && cameraMode == Camera3DViewMode.ORBIT) {
+                val now = System.nanoTime()
+                val dt = ((now - lastFrameNanos) / 1_000_000_000.0f).coerceIn(0f, 0.05f)
+                lastFrameNanos = now
+                autoSpinAngle = (autoSpinAngle + dt * 16f) % 360f
+            } else {
+                lastFrameNanos = System.nanoTime()
+            }
+
+            updateMatrices()
+
+            // 1. Sky dome atmospheric shell
+            GLES20.glDepthMask(false)
+            drawSkyDomeVbo()
+            GLES20.glDepthMask(true)
+
+            // 2. Celestial wireframe grid
+            drawColorLinesVbo(staticGridVbo, 1.4f)
+
+            // 3. Translucent meshes: ground, horizon wall, 3D container, FOV cone, projected paper, animated sun disc
+            drawColorTrianglesVbo(cameraTriVbo)
+            drawColorTrianglesVbo(horizonWallTriVbo)
+            drawColorTrianglesVbo(sunAnimTriVbo)
+
+            // 4. Crisp 3D lines: solar trails, horizon wall ridge, paper grid & FOV rays, animated ray
+            drawColorLinesVbo(arcsLineVbo, 2.4f)
+            drawColorLinesVbo(horizonWallLineVbo, 2.0f)
+            drawColorLinesVbo(cameraLineVbo, 2.4f)
+            drawColorLinesVbo(sunAnimLineVbo, 3.0f)
+
+            // 5. Points: noon milestones, optical target, pinhole beacon, sun impact on paper
+            drawColorPointsVbo(arcsPointVbo)
+            drawColorPointsVbo(cameraPointVbo)
+            drawColorPointsVbo(sunAnimPointVbo)
+
+            // 6. Cardinal N/E/S/O compass badges
+            drawCompassLabels()
         }
-
-        val newDirs = pendingCompassDirs
-        if (newDirs != null && newDirs != activeCompassDirs) {
-            activeCompassDirs = newDirs
-            pendingCompassDirs = null
-            initCompassTextures(newDirs)
-        } else {
-            pendingCompassDirs = null
-        }
-
-        if (autoRotate && cameraMode == Camera3DViewMode.ORBIT) {
-            val now = System.nanoTime()
-            val dt = ((now - lastFrameNanos) / 1_000_000_000.0f).coerceIn(0f, 0.05f)
-            lastFrameNanos = now
-            autoSpinAngle = (autoSpinAngle + dt * 16f) % 360f
-        } else {
-            lastFrameNanos = System.nanoTime()
-        }
-
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-
-        updateMatrices()
-
-        // 1. Sky dome atmospheric shell
-        GLES20.glDepthMask(false)
-        drawSkyDomeVbo()
-        GLES20.glDepthMask(true)
-
-        // 2. Celestial wireframe grid
-        drawColorLinesVbo(staticGridVbo, 1.4f)
-
-        // 3. Translucent meshes: ground, horizon wall, 3D container, FOV cone, projected paper, animated sun disc
-        drawColorTrianglesVbo(cameraTriVbo)
-        drawColorTrianglesVbo(horizonWallTriVbo)
-        drawColorTrianglesVbo(sunAnimTriVbo)
-
-        // 4. Crisp 3D lines: solar trails, horizon wall ridge, paper grid & FOV rays, animated ray
-        drawColorLinesVbo(arcsLineVbo, 2.4f)
-        drawColorLinesVbo(horizonWallLineVbo, 2.0f)
-        drawColorLinesVbo(cameraLineVbo, 2.4f)
-        drawColorLinesVbo(sunAnimLineVbo, 3.0f)
-
-        // 5. Points: noon milestones, optical target, pinhole beacon, sun impact on paper
-        drawColorPointsVbo(arcsPointVbo)
-        drawColorPointsVbo(cameraPointVbo)
-        drawColorPointsVbo(sunAnimPointVbo)
-
-        // 6. Cardinal N/E/S/O compass badges
-        drawCompassLabels()
     }
 
     private fun syncDirtyGpuBuffers(snapshot: Scene3DSnapshot) {
@@ -853,23 +954,25 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
                 )
             }
             Camera3DViewMode.ZENITH -> {
+                val safeDist = distance.coerceAtLeast(1.0f)
                 Matrix.perspectiveM(projMatrix, 0, 48f, viewportAspect, 0.2f, 80f)
                 val azRad = Math.toRadians((camAzDeg + yawOffsetDeg).toDouble())
                 val pRad = Math.toRadians(pitchDeg.toDouble())
-                val eyeX = (distance * cos(pRad) * sin(azRad)).toFloat()
-                val eyeY = (distance * sin(pRad)).toFloat()
-                val eyeZ = (-distance * cos(pRad) * cos(azRad)).toFloat()
+                val eyeX = (safeDist * cos(pRad) * sin(azRad)).toFloat()
+                val eyeY = (safeDist * sin(pRad)).toFloat()
+                val eyeZ = (-safeDist * cos(pRad) * cos(azRad)).toFloat()
                 Matrix.setLookAtM(viewMatrix, 0, eyeX, eyeY, eyeZ, 0f, 0f, 0f, 0f, 0f, -1f)
             }
             Camera3DViewMode.ORBIT -> {
+                val safeDist = distance.coerceAtLeast(1.0f)
                 Matrix.perspectiveM(projMatrix, 0, 46f, viewportAspect, 0.2f, 80f)
                 val orbitAz = camAzDeg + 180f + yawOffsetDeg + if (autoRotate) autoSpinAngle else 0f
                 val azRad = Math.toRadians(orbitAz.toDouble())
                 val pRad = Math.toRadians(pitchDeg.toDouble())
                 val targetY = 1.6f
-                val eyeX = (distance * cos(pRad) * sin(azRad)).toFloat()
-                val eyeY = (distance * sin(pRad)).toFloat() + targetY
-                val eyeZ = (-distance * cos(pRad) * cos(azRad)).toFloat()
+                val eyeX = (safeDist * cos(pRad) * sin(azRad)).toFloat()
+                val eyeY = (safeDist * sin(pRad)).toFloat() + targetY
+                val eyeZ = (-safeDist * cos(pRad) * cos(azRad)).toFloat()
                 Matrix.setLookAtM(viewMatrix, 0, eyeX, eyeY, eyeZ, 0f, targetY, 0f, 0f, 1f, 0f)
             }
         }
@@ -972,17 +1075,42 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
     private fun buildProgram(vsSource: String, fsSource: String): Int {
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, vsSource)
         val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fsSource)
+        if (vs == 0 || fs == 0) {
+            if (vs != 0) GLES20.glDeleteShader(vs)
+            if (fs != 0) GLES20.glDeleteShader(fs)
+            return 0
+        }
         val prog = GLES20.glCreateProgram()
+        if (prog == 0) {
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
+            return 0
+        }
         GLES20.glAttachShader(prog, vs)
         GLES20.glAttachShader(prog, fs)
         GLES20.glLinkProgram(prog)
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        if (linkStatus[0] == 0) {
+            GLES20.glDeleteProgram(prog)
+            return 0
+        }
         return prog
     }
 
     private fun compileShader(type: Int, source: String): Int {
         val shader = GLES20.glCreateShader(type)
+        if (shader == 0) return 0
         GLES20.glShaderSource(shader, source)
         GLES20.glCompileShader(shader)
+        val compiled = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0)
+        if (compiled[0] == 0) {
+            GLES20.glDeleteShader(shader)
+            return 0
+        }
         return shader
     }
 
@@ -1392,8 +1520,9 @@ private class SolarDome3DRenderer : GLSurfaceView.Renderer {
                 // Also mark the sky-dome intersection along the inverted optical ray
                 val u = sample.paperU
                 val v = sample.paperV
-                if (u != null && v != null && activeSnapshot != null) {
-                    val skyHit = SolarAstronomyEngine.inverseProjectPaperRay(u, v, cfg, activeSnapshot!!.metrics)
+                val currentSnap = activeSnapshot
+                if (u != null && v != null && currentSnap != null) {
+                    val skyHit = SolarAstronomyEngine.inverseProjectPaperRay(u, v, cfg, currentSnap.metrics)
                     addColorPoint(
                         pointVerts,
                         skyHit.first * PROJECTION_RADIUS,

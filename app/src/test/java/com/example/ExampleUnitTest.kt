@@ -18,11 +18,17 @@ import com.example.domain.PaperType
 import com.example.domain.PinholeOpticsEngine
 import com.example.domain.SolarAstronomyEngine
 import com.example.domain.StandardDarkroomSheet
+import com.example.i18n.AppLanguage
+import com.example.i18n.DomainLocalizer
+import com.example.i18n.ExposureSeedLocalizer
+import com.example.i18n.OpticsLocalizer
+import com.example.i18n.stringsFor
 import com.example.service.GoogleMapTilesHelper
 import com.example.service.HistoricalWeatherService
 import com.example.service.PhotoExifHelper
 import com.example.service.PlaceSearchService
 import com.example.ui.components.ViewerDisplayMode
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -673,5 +679,50 @@ class ExampleUnitTest {
         val seeds = EstenopoDatabase.defaultExposureSeeds()
         assertTrue(seeds.isNotEmpty())
         assertFalse(seeds.any { it.category.contains("Papel", ignoreCase = true) })
+    }
+
+    @Test
+    fun multiLanguageStringsAndLocalizersAreCompleteAndSafe() {
+        assertEquals(AppLanguage.ES, AppLanguage.resolve(AppLanguage.SYSTEM, Locale("es", "ES")))
+        assertEquals(AppLanguage.FR, AppLanguage.resolve(AppLanguage.SYSTEM, Locale("fr", "FR")))
+        assertEquals(AppLanguage.DE, AppLanguage.resolve(AppLanguage.SYSTEM, Locale("de", "DE")))
+        assertEquals(AppLanguage.PT, AppLanguage.resolve(AppLanguage.SYSTEM, Locale("pt", "PT")))
+        assertEquals(AppLanguage.EN, AppLanguage.resolve(AppLanguage.SYSTEM, Locale("ja", "JP")))
+        assertEquals(AppLanguage.SYSTEM, AppLanguage.fromCode("unknown_code"))
+
+        val config = CameraConfig()
+        val metrics = PinholeOpticsEngine.computeMetrics(config)
+        val seeds = EstenopoDatabase.defaultExposureSeeds()
+
+        val concreteLanguages = listOf(
+            AppLanguage.ES,
+            AppLanguage.EN,
+            AppLanguage.FR,
+            AppLanguage.DE,
+            AppLanguage.PT
+        )
+
+        concreteLanguages.forEach { lang ->
+            val strings = stringsFor(lang)
+            assertEquals("compassDirections count for $lang", 4, strings.compassDirections.size)
+            assertEquals("compassEight count for $lang", 8, strings.compassEight.size)
+            assertEquals("monthNamesShort count for $lang", 12, strings.monthNamesShort.size)
+            assertTrue(DomainLocalizer.formatDayOfYear(1, lang).isNotBlank())
+            assertTrue(DomainLocalizer.formatDayOfYear(365, lang).isNotBlank())
+            assertTrue(DomainLocalizer.compassShortLabel(-45.0, strings).isNotBlank())
+            assertTrue(DomainLocalizer.compassShortLabel(360.0, strings).isNotBlank())
+
+            val localizedMetrics = OpticsLocalizer.localizeMetrics(config, metrics, lang)
+            assertTrue(localizedMetrics.optimalFocalNote.isNotBlank())
+            assertTrue(localizedMetrics.needleRecommendation.isNotBlank())
+            assertTrue(localizedMetrics.nearestStandardPaper.isNotBlank())
+
+            seeds.forEach { seed ->
+                val loc = ExposureSeedLocalizer.localize(seed, lang, strings)
+                assertTrue(loc.title.isNotBlank())
+                assertTrue(loc.categoryLabel.isNotBlank())
+                assertTrue(loc.description.isNotBlank())
+            }
+        }
     }
 }

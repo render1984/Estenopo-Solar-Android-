@@ -2,8 +2,10 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.i18n.AppLanguage
@@ -15,7 +17,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-private val Context.userPreferencesDataStore by preferencesDataStore(name = "estenopo_prefs")
+private val Context.userPreferencesDataStore by preferencesDataStore(
+    name = "estenopo_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class BackupRestoreSummary(
     val savedAdded: Int,

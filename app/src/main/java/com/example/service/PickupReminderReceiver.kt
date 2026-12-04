@@ -100,7 +100,14 @@ object PickupReminderScheduler {
 class PickupReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         PickupReminderScheduler.ensureNotificationChannel(context)
-        if (!PickupReminderScheduler.hasNotificationPermission(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
 
         val strings = stringsFor(AppLanguage.resolve(EstenopoRepository.getSavedLanguage(context)))
         val deploymentId = intent.getIntExtra(PickupReminderScheduler.EXTRA_DEPLOYMENT_ID, 1001)
@@ -131,7 +138,18 @@ class PickupReminderReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .build()
 
-        NotificationManagerCompat.from(context).notify(deploymentId, notif)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                NotificationManagerCompat.from(context).notify(deploymentId, notif)
+            } catch (_: SecurityException) {
+                // Permission revoked concurrently
+            }
+        }
     }
 }
 

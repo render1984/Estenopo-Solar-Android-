@@ -48,6 +48,7 @@ import com.example.service.PhotoExifHelper
 import com.example.service.PickupReminderScheduler
 import com.example.service.PlaceSearchResult
 import com.example.service.PlaceSearchService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -55,6 +56,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -160,31 +162,41 @@ class EstenopoViewModel(application: Application) : AndroidViewModel(application
 
     init {
         val s = _uiState.value
-        recalculateAll(
-            config = s.cameraConfig,
-            location = s.location,
-            window = s.window,
-            atmosphere = s.atmosphere,
-            horizonProfile = s.horizonProfile,
-            languageOverride = lastResolvedLanguage
-        )
+        runCatching {
+            recalculateAll(
+                config = s.cameraConfig,
+                location = s.location,
+                window = s.window,
+                atmosphere = s.atmosphere,
+                horizonProfile = s.horizonProfile,
+                languageOverride = lastResolvedLanguage
+            )
+        }
         viewModelScope.launch {
-            repository.ensureSeeded()
-            val restored = repository.readActiveSessionOnce()
-            persistSessionEnabled = true
-            if (restored != null) {
-                recalculateAll(
-                    config = restored.cameraConfig,
-                    location = restored.location,
-                    window = restored.window,
-                    atmosphere = restored.atmosphere,
-                    horizonProfile = restored.horizonProfile,
-                    languageOverride = lastResolvedLanguage
-                )
+            try {
+                repository.ensureSeeded()
+                val restored = repository.readActiveSessionOnce()
+                if (restored != null) {
+                    recalculateAll(
+                        config = restored.cameraConfig,
+                        location = restored.location,
+                        window = restored.window,
+                        atmosphere = restored.atmosphere,
+                        horizonProfile = restored.horizonProfile,
+                        languageOverride = lastResolvedLanguage
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep default initial simulator state if local storage recovery fails
+            } finally {
+                persistSessionEnabled = true
             }
         }
         viewModelScope.launch {
             repository.appLanguage
+                .catch { emit(AppLanguage.SYSTEM) }
                 .distinctUntilChanged()
                 .collect { selected ->
                     val resolved = AppLanguage.resolve(selected)
