@@ -14,6 +14,41 @@
 
 ---
 
+## 📸 Capturas de la aplicación
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/simulador_3d.png" alt="Simulador Solar 3D y Orientación Automática" width="210"/><br/>
+      <sub><b>Simulador 3D y Orientación</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/papel_solarigrafico.png" alt="Simulación sobre Papel Fotográfico" width="210"/><br/>
+      <sub><b>Papel Solarigráfico</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/mapa_gps.png" alt="Mapa Satélite Dual y GPS" width="210"/><br/>
+      <sub><b>Mapa Satélite y GPS</b></sub>
+    </td>
+  </tr>
+</table>
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/camara_optica.png" alt="Plano de Recorte, Óptica y Respaldo JSON" width="210"/><br/>
+      <sub><b>Cámara, Óptica y Papel</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/exposiciones.png" alt="Ventana de Captura y Base de Exposiciones" width="210"/><br/>
+      <sub><b>Ventana y Exposiciones</b></sub>
+    </td>
+  </tr>
+</table>
+</div>
+
+---
+
 ## ✨ Características principales
 
 | Área | Funcionalidad |
